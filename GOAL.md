@@ -20,14 +20,14 @@
 
 See [the release guide](docs/RELEASING.md) for the publication and packaging steps.
 
-- [ ] Publish a Windows x64 preview installer.
+- [x] Publish a Windows x64 preview installer.
   - [x] Add a per-user installer bundling DXC, Python/OpenUSD/OpenColorIO, the Microsoft C++ runtime, presets, and resolved dependency notices.
   - [x] Resolve the Windows runtime beside the installed app and cover relocated paths with tests.
   - [x] Pass an explicit Windows release build, 173 enabled Rust tests, and 18 Python USD importer tests. Strict Clippy still reports pre-existing lints.
   - [x] Install the candidate, check payload hashes and bundled-runtime imports, import the OpenPBR Study and Studio Robot fixtures, and uninstall it successfully.
   - [x] Compile both native GPU pipelines with the installed DXC DLLs on an RTX 3080 Ti; no GPU dispatch or rendering in this check.
   - [x] Add a manual GitHub Actions job for installer artifacts and install/uninstall verification.
-  - [ ] Publish the versioned Windows prerelease with the installer, checksum, and verified-platform limitations.
+  - [x] Publish the versioned Windows prerelease with the installer, checksum, and verified-platform limitations: [v0.10.1](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1).
 
 ## Renderer scope
 

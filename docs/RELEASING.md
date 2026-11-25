@@ -81,6 +81,6 @@ The installer does not change file associations or install system-wide prerequis
 
 - Project license, contributor/security documentation, templates, and source CI configuration are prepared.
 - Project and bundled-asset notices are included in macOS packaging.
-- A local Windows x64 preview installer is prepared with bundled runtimes and dependency notices; see [its release notes](releases/0.10.1-windows-preview.md) for actual verification and remaining limitations.
-- macOS/Linux packaging validation, Windows clean-machine testing, signing, and public release publication remain pending.
+- The [Windows x64 v0.10.1 prerelease](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1) is published with its installer and SHA-256 checksum, bundled runtimes, and dependency notices. See [its release notes](releases/0.10.1-windows-preview.md) for actual verification and remaining limitations.
+- macOS/Linux packaging validation, Windows clean-machine testing, and signing remain pending.
 - Pushing source, creating a tag, changing GitHub settings, and publishing a GitHub Release are separate actions.
