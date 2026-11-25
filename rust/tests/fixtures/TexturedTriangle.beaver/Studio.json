@@ -1,0 +1,54 @@
+{
+  "orthographic": false,
+  "focalLength": 50,
+  "keyIntensity": 1300,
+  "fillIntensity": 450,
+  "environmentIntensity": 1,
+  "transparent": false,
+  "groundShadows": false,
+  "resolution": 1024,
+  "background": [
+    0.055,
+    0.065,
+    0.08
+  ],
+  "futureSetting": {
+    "preserve": true
+  },
+  "lighting": {
+    "key": {
+      "enabled": true,
+      "intensity": 1300,
+      "red": 1,
+      "green": 1,
+      "blue": 1,
+      "azimuth": 37,
+      "elevation": 45
+    },
+    "fill": {
+      "enabled": true,
+      "intensity": 450,
+      "red": 1,
+      "green": 1,
+      "blue": 1,
+      "azimuth": -76,
+      "elevation": 26
+    },
+    "rim": {
+      "enabled": false,
+      "intensity": 900,
+      "red": 1,
+      "green": 1,
+      "blue": 1,
+      "azimuth": 155,
+      "elevation": 35
+    },
+    "environmentIntensity": 1,
+    "environmentRotation": 30,
+    "shadowSoftness": 6
+  },
+  "pathTraceSamples": 64,
+  "pathTraceBounces": 4,
+  "denoise": true,
+  "rustDenoiseStrength": 0.7
+}

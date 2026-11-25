@@ -1,0 +1,152 @@
+{
+  "formatVersion": 1,
+  "name": "Textured compatibility triangle",
+  "materials": [
+    {
+      "version": "1.1.1",
+      "name": "Textured interchange",
+      "inputs": {
+        "base_color": {
+          "value": [
+            0.8,
+            0.8,
+            0.8
+          ],
+          "texture": {
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAG0lEQVR4nGNocFD4L3JChIFBROTO/2fPnv0HADwICIQQFj53AAAAAElFTkSuQmCC",
+            "filename": "PackedTest.png",
+            "channel": 4,
+            "colorSpace": "sRGB",
+            "scale": [
+              1,
+              1
+            ],
+            "offset": [
+              0,
+              0
+            ],
+            "texcoord": 1
+          }
+        },
+        "specular_roughness": {
+          "value": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "texture": {
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAG0lEQVR4nGNocFD4L3JChIFBROTO/2fPnv0HADwICIQQFj53AAAAAElFTkSuQmCC",
+            "filename": "PackedTest.png",
+            "channel": 1,
+            "colorSpace": "linear",
+            "scale": [
+              1,
+              1
+            ],
+            "offset": [
+              0,
+              0
+            ],
+            "texcoord": 1
+          }
+        },
+        "geometry_opacity": {
+          "value": [
+            1,
+            1,
+            1
+          ],
+          "texture": {
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAG0lEQVR4nGNocFD4L3JChIFBROTO/2fPnv0HADwICIQQFj53AAAAAElFTkSuQmCC",
+            "filename": "PackedTest.png",
+            "channel": 3,
+            "colorSpace": "linear",
+            "scale": [
+              1,
+              1
+            ],
+            "offset": [
+              0,
+              0
+            ],
+            "texcoord": 1
+          }
+        },
+        "coat_weight": {
+          "value": [
+            0.4,
+            0.4,
+            0.4
+          ]
+        }
+      }
+    }
+  ],
+  "triangles": [
+    {
+      "positions": [
+        [
+          -1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          2,
+          0
+        ]
+      ],
+      "normals": [
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "uv": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          0.5,
+          1
+        ]
+      ],
+      "uv1": [
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.25,
+          0.75
+        ]
+      ],
+      "material": 0
+    }
+  ]
+}

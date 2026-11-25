@@ -1,0 +1,20 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.tif binary
+*.tiff binary
+*.hdr binary
+*.exr binary
+*.blend binary
+*.usdc binary
+*.usdz binary
+*.ttf binary
+*.icns binary
+
+/.local-backup export-ignore
+/.idea export-ignore
+/.vscode export-ignore
+"/Claude outputs" export-ignore
+/Goal export-ignore

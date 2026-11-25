@@ -1,0 +1,1357 @@
+//! Desktop GPU tests are explicit so headless CI still validates WGSL and packing.
+use super::*;
+use crate::render_job::{Outcome, RenderJob, Request};
+use std::{path::Path, sync::Arc, time::Instant};
+fn device(limits: wgpu::Limits) -> GpuContext {
+    let instance = wgpu::Instance::new(&instance_descriptor());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("A desktop compute adapter is required");
+    let info = adapter.get_info();
+    println!("GPU regression adapter: {:?} / {}", info.backend, info.name);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Beaver GPU regression"),
+        required_limits: limits,
+        ..Default::default()
+    }))
+    .unwrap();
+    GpuContext::new(device, queue, info)
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU; compiles pipelines without dispatching or rendering"]
+fn native_openpbr_pipelines_compile_without_rendering() {
+    let context = device(wgpu::Limits::default());
+    let start = Instant::now();
+    let (_, layout) = context.pipeline().expect("OpenPBR path pipeline");
+    println!(
+        "OpenPBR path pipeline compiled in {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
+    context
+        .photon_pipeline(&layout)
+        .expect("OpenPBR photon pipeline");
+    println!(
+        "Both OpenPBR pipelines compiled in {:.2}s; no dispatches",
+        start.elapsed().as_secs_f64()
+    );
+}
+fn request(document: Document) -> Request {
+    let assets = SceneAssets::new(&document);
+    Request {
+        sampling: Default::default(),
+        adaptive: None,
+        gpu: None,
+        denoise: crate::denoise::Settings::off(),
+        document,
+        assets,
+        camera: Camera {
+            yaw: 0.,
+            pitch: 0.,
+            ..Default::default()
+        },
+        options: RenderOptions {
+            shader: Default::default(),
+            style_strength: 1.,
+            painted_cinema: Default::default(),
+            ortho: false,
+            wire: false,
+            exposure: 0.,
+            gamma: 1.,
+            saturation: 1.,
+            white_balance: [1.; 3],
+            highlight_compression: 0.,
+            post_process: Default::default(),
+            camera_optics: Default::default(),
+            render_layer: None,
+            camera_response: Default::default(),
+            vignette: 0.,
+            dither: false,
+            key: 0.,
+            fill: 0.,
+            ambient: 0.,
+            light_angle: 0.8,
+            background: [0.055, 0.065, 0.08],
+            transparent: true,
+            focal: 50.,
+            environment_rotation: 0.,
+            environment_axes: crate::viewport::IDENTITY_AXES,
+            environment_background: false,
+            environment_reflections: true,
+            environment_tint: [1.; 3],
+            atmosphere: 0.,
+            glass_softness: 0.,
+            transport: Default::default(),
+            studio_directions: None,
+            studio_colors: [[1.; 3]; 3],
+            rim: 0.,
+            lens: None,
+            ground: None,
+            shadow_softness: 0.,
+            reinhard: false,
+            display_transform: None,
+            display_lut: None,
+            lut_strength: 1.,
+        },
+        size: [32, 32],
+        region: None,
+        samples: 4,
+        bounces: 2,
+        full_render: false,
+        caustics: None,
+        direct_lighting: None,
+        pmc: None,
+        info: None,
+    }
+}
+fn cpu(request: &Request) -> ColorImage {
+    let cancel = AtomicBool::new(false);
+    let scene = crate::render_job::prepare_scene(request, &cancel)
+        .unwrap()
+        .unwrap();
+    let mut film = Film::new(request.size[0], request.size[1]);
+    for _ in 0..request.samples {
+        assert!(film.add_sample(
+            &scene,
+            &request.camera,
+            &request.options,
+            request.bounces,
+            &cancel
+        ));
+    }
+    if request.denoise.active() {
+        let guides = scene
+            .guide_tile(
+                &request.camera,
+                &request.options,
+                request.size,
+                denoise::Rect::full(request.size),
+                &cancel,
+            )
+            .unwrap();
+        denoise::reconstruct(&film, &guides, &request.options, request.denoise, &cancel).unwrap()
+    } else {
+        film.image(&request.options)
+    }
+}
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_device_selection_reuses_the_display_context() {
+    let instance = wgpu::Instance::new(&instance_descriptor());
+    let adapters = instance.enumerate_adapters(wgpu::Backends::PRIMARY);
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("A desktop compute adapter is required");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: device_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+
+    let devices = RenderDevice::available(&adapter, &device, &queue, &adapters);
+    let primary = devices.first().expect("Display adapter supports compute");
+    assert_eq!(primary.context().unwrap().device, device);
+    assert!(Arc::ptr_eq(
+        &primary.context().unwrap(),
+        &primary.context().unwrap()
+    ));
+    let info = adapter.get_info();
+    if adapters
+        .iter()
+        .filter(|candidate| candidate.get_info() == info)
+        .count()
+        == 1
+    {
+        assert_eq!(
+            devices
+                .iter()
+                .filter(|gpu| gpu.adapter.get_info() == info)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_progressive_camera_coverage_matches_cpu() {
+    let context = device(wgpu::Limits::default());
+    let doc = Document::obj(
+        "v -1.05 -0.8 0\nv 0.95 -0.57 0\nv 0.32 0.97 0\nf 1 2 3",
+        "coverage".into(),
+    )
+    .unwrap();
+    let mut req = request(doc);
+    req.size = [51, 43];
+    req.samples = 16;
+    req.sampling.parallel_samples = 3;
+    req.options.transport.filter_width = 1.3;
+    let cancel = AtomicBool::new(false);
+    let rendered = context.render(&req, &cancel, |_, _| {}).unwrap().unwrap();
+    let expected = cpu(&req);
+    assert!(
+        expected
+            .pixels
+            .iter()
+            .any(|pixel| (1..255).contains(&pixel.a()))
+    );
+    for (a, b) in rendered.pixels.iter().zip(expected.pixels) {
+        assert_eq!(a.a(), b.a());
+    }
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_sampling_lanes_preserve_total_and_flush_partial_batches() {
+    let context = device(wgpu::Limits::default());
+    let mut req = request(Document::sphere());
+    req.samples = 6;
+    req.full_render = false;
+    req.sampling.coherent_ratio = 0.5;
+    req.sampling.static_noise = false;
+    req.document.usd = Some(serde_json::json!({"time": 1.25}));
+    let cancel = AtomicBool::new(false);
+    let reference = context.render(&req, &cancel, |_, _| {}).unwrap().unwrap();
+
+    req.sampling.parallel_samples = 3;
+    req.sampling.flush_samples = 4;
+    let mut progress = Vec::new();
+    let parallel = context
+        .render(&req, &cancel, |sample, image| {
+            progress.push((sample, image.is_some()))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(progress, [(3, false), (4, true), (6, true)]);
+    for (serial, parallel) in reference.pixels.iter().zip(&parallel.pixels) {
+        for (a, b) in serial.to_array().into_iter().zip(parallel.to_array()) {
+            assert!(a.abs_diff(b) <= 1, "{serial:?} differs from {parallel:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_paged_geometry_and_texture_match_resident_samples() {
+    use base64::Engine;
+
+    let mut doc = Document::obj(
+        "v -16 -16 0\nv 16 -16 0\nv 0 16 0\nf 1 2 3",
+        "Paged geometry".into(),
+    )
+    .unwrap();
+    doc.triangles[0].uv = [[0.375, 0.5]; 3];
+    let visible = doc.triangles[0].clone();
+    for side in [-1., 1.] {
+        for index in 0..2048 {
+            let mut triangle = visible.clone();
+            for p in &mut triangle.positions {
+                p[0] = p[0] * 0.01 + side * (96. + index as f32 * 0.001);
+                p[1] *= 0.01;
+            }
+            doc.triangles.push(triangle);
+        }
+    }
+    let image = image::RgbaImage::from_fn(512, 512, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 51, 255])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    doc.materials[0]["inputs"]["base_color"] = serde_json::json!({
+        "value":[1,1,1],
+        "texture": {
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),
+            "filename": "paged.png", "colorSpace": "linear", "channel": 4
+        }
+    });
+
+    let mut req = request(doc);
+    req.camera.distance = 0.5;
+    req.options.ambient = 1.;
+    req.samples = 3;
+    req.bounces = 1;
+    let cancel = AtomicBool::new(false);
+    let resident = device(wgpu::Limits::default())
+        .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
+        .unwrap()
+        .unwrap();
+    let center = resident.pixels[16 * 32 + 16];
+    assert!(center.r() > 0 && center.g() > 0 && center.a() == 255);
+
+    req.sampling.gpu_budget_mib = 1;
+    let paged = device(wgpu::Limits {
+        max_storage_buffer_binding_size: 512 * 1024,
+        ..wgpu::Limits::default()
+    })
+    .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
+    .unwrap()
+    .unwrap();
+    assert_eq!(paged, resident);
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_gpu_buffer_budget_falls_back_to_cpu() {
+    let context = Arc::new(device(wgpu::Limits::default()));
+    let mut req = request(Document::sphere());
+    req.size = [256, 256];
+    req.samples = 1;
+    req.sampling.chunk_edge = 256;
+    req.sampling.gpu_budget_mib = 1;
+    req.gpu = Some(crate::render_job::RenderGpu::Context(context));
+
+    let job = RenderJob::start(req, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !job.finished() {
+        assert!(Instant::now() < deadline, "Render timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.outcome(), Some(Outcome::Complete));
+    let backend = job.backend();
+    assert!(
+        backend.starts_with("CPU fallback: GPU trace buffers need"),
+        "{backend}"
+    );
+    assert!(backend.contains("budget: 1 MiB"), "{backend}");
+    assert!(job.take_image().is_some());
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_environment_visibility() {
+    let context = device(wgpu::Limits::default());
+    let mut req = request(Document::sphere());
+    req.options.ambient = 1.;
+    req.options.environment_background = true;
+    req.full_render = true;
+    req.document.materials[0]["inputs"]["base_metalness"] = serde_json::json!({"value":[1.,1.,1.]});
+    let mut alpha = vec![0; 32 * 32];
+    let cancel = AtomicBool::new(false);
+    let visible = context
+        .render_with_output(&req, &cancel, Some(&mut alpha), None, |_, _| {})
+        .unwrap()
+        .unwrap();
+    req.options.environment_reflections = false;
+    let hidden = context.render(&req, &cancel, |_, _| {}).unwrap().unwrap();
+    let center = 16 * 32 + 16;
+    assert!(visible.pixels[center].r() > 10);
+    assert_eq!(hidden.pixels[center], eframe::egui::Color32::BLACK);
+    assert_eq!(hidden.pixels[0], visible.pixels[0]);
+    assert!(visible.pixels[0].r() > 10);
+    assert_eq!(alpha[0], 0);
+    assert_eq!(alpha[center], 255);
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_photon_caustics_gather_on_enabled_materials() {
+    let context = device(wgpu::Limits::default());
+    let mut req = request(caustics::test_document());
+    req.camera.pitch = 1.45;
+    req.camera.distance = 3.;
+    req.samples = 12;
+    req.caustics = Some(caustics::Settings {
+        radius: 0.08,
+        count: 20_000,
+        depth: 4,
+        thickness: 0.1,
+        guiding: 0.5,
+        glass_softness: 0.,
+    });
+    let render_center = |req: &Request| {
+        let image = context
+            .render_tiled(req, &AtomicBool::new(false), 16, None, None, |_, _| {})
+            .unwrap()
+            .unwrap();
+        (12..20)
+            .flat_map(|y| (12..20).map(move |x| y * 32 + x))
+            .map(|i| f32::from(image.pixels[i].r()))
+            .sum::<f32>()
+            / 64.
+    };
+    let enabled = render_center(&req);
+    req.document.materials[0]["beaverPhotonCaustics"] = serde_json::json!(false);
+    let disabled = render_center(&req);
+    assert!(
+        enabled > disabled + 15.,
+        "enabled {enabled}, disabled {disabled}"
+    );
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_subsurface_backlight_matches_cpu() {
+    let context = device(wgpu::Limits::default());
+    let mut req = request(crate::pathtrace::subsurface_test_document());
+    req.options.key = 1.;
+    req.options.studio_directions = Some([[0., 0., -1.], [0., 0., 1.], [0., 0., 1.]]);
+    req.samples = 128;
+    req.bounces = 32;
+    let cpu = cpu(&req);
+    let gpu = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    let mean = |image: &ColorImage, channel: usize| {
+        let mut sum = 0.;
+        for y in 12..20 {
+            for x in 12..20 {
+                let pixel = image.pixels[y * 32 + x].to_array();
+                assert_eq!(pixel[3], 255);
+                sum += f32::from(pixel[channel]) / 64.;
+            }
+        }
+        sum
+    };
+    for channel in 0..3 {
+        let a = mean(&cpu, channel);
+        let b = mean(&gpu, channel);
+        assert!((a - b).abs() < 10., "channel {channel}: CPU {a}, GPU {b}");
+    }
+    assert!(mean(&gpu, 0) > mean(&gpu, 2) + 20.);
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU. Run cargo test native_compute_regression -- --ignored --nocapture"]
+fn native_compute_regression() {
+    let context = Arc::new(device(wgpu::Limits::default()));
+    // Area-light sampling and MIS must agree in both integrators.
+    {
+        let mut req = request(crate::emitters::test_scene());
+        req.camera.distance = 3.;
+        req.samples = 128;
+        req.bounces = 1;
+        let reference = cpu(&req);
+        let rendered = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        for c in 0..3 {
+            let mean = |image: &ColorImage| {
+                (12..20)
+                    .flat_map(|y| {
+                        (12..20).map(move |x| {
+                            image.pixels[y * 32 + x].to_srgba_unmultiplied()[c] as f32
+                        })
+                    })
+                    .sum::<f32>()
+                    / 64.
+            };
+            let a = mean(&reference);
+            let b = mean(&rendered);
+            assert!(a > 1.);
+            assert!(
+                (a - b).abs() < 4.,
+                "Emissive NEE channel {c}: CPU {a}, GPU {b}"
+            );
+        }
+    }
+    // Camera haze attenuates surface radiance and preserves primary coverage.
+    {
+        let doc = Document::obj(
+            "v -1 -1 0\nv 1 -1 0\nv 0 1 0\nf 1 2 3",
+            "Emissive haze target".into(),
+        )
+        .unwrap();
+        let mut req = request(doc);
+        set_input(
+            &mut req.document.materials[0],
+            "emission_luminance",
+            [0.4; 3],
+        );
+        req.options.key = 0.;
+        req.options.fill = 0.;
+        req.options.ambient = 0.;
+        req.samples = 128;
+        let clear = cpu(&req);
+        req.options.atmosphere = 0.15;
+        req.options.transport.volume.step = 0.25;
+        req.options.transport.volume.light_samples = 2;
+        let hazy_cpu = cpu(&req);
+        let hazy_gpu = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        let center = 16 * 32 + 16;
+        let red = |image: &ColorImage| image.pixels[center].r() as i32;
+        assert!(red(&clear) > red(&hazy_cpu) + 3);
+        assert!((red(&hazy_cpu) - red(&hazy_gpu)).abs() <= 3);
+        assert_eq!(hazy_gpu.pixels[0].a(), 0);
+
+        req.options.transport.volume.distance = 0.05;
+        let short_cpu = cpu(&req);
+        let short_gpu = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        assert!((red(&clear) - red(&short_cpu)).abs() <= 2);
+        assert!((red(&short_cpu) - red(&short_gpu)).abs() <= 2);
+    }
+    // Closed glass must transmit the rear emitter and apply colored absorption
+    // on both backends, rather than being shaded as opaque green plastic.
+    {
+        let mut doc=Document::obj("v -1 -1 -0.2\nv 1 -1 -0.2\nv 1 1 -0.2\nv -1 1 -0.2\nv -1 -1 0.2\nv 1 -1 0.2\nv 1 1 0.2\nv -1 1 0.2\nf 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 4 8 7 3\nf 1 5 8 4\nf 2 3 7 6","Glass slab".into()).unwrap();
+        for (key, value) in [
+            ("transmission_weight", [1.; 3]),
+            ("transmission_color", [0.1, 1., 0.1]),
+            ("transmission_depth", [0.4; 3]),
+            ("specular_roughness", [0.; 3]),
+        ] {
+            set_input(&mut doc.materials[0], key, value);
+        }
+        let mut back = Document::obj(
+            "v -2 -2 -1\nv 2 -2 -1\nv 2 2 -1\nv -2 2 -1\nf 1 2 3 4",
+            "Rear emitter".into(),
+        )
+        .unwrap();
+        let mut emission = material("Emitter", [0.; 3], 0., 0.5);
+        set_input(&mut emission, "emission_luminance", [1.; 3]);
+        doc.materials.push(emission);
+        for t in &mut back.triangles {
+            t.material = 1;
+        }
+        doc.triangles.extend(back.triangles);
+        let mut req = request(doc);
+        req.samples = 256;
+        req.bounces = 8;
+        let reference = cpu(&req);
+        let rendered = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        let mean = |image: &ColorImage, channel: usize| {
+            (12..20)
+                .flat_map(|y| {
+                    (12..20).map(move |x| {
+                        image.pixels[y * 32 + x].to_srgba_unmultiplied()[channel] as f32
+                    })
+                })
+                .sum::<f32>()
+                / 64.
+        };
+        for c in 0..3 {
+            assert!(
+                (mean(&reference, c) - mean(&rendered, c)).abs() < 12.,
+                "Glass channel {c}: CPU {}, GPU {}",
+                mean(&reference, c),
+                mean(&rendered, c)
+            );
+        }
+        assert!(
+            mean(&rendered, 1) > mean(&rendered, 0) + 25.,
+            "Glass must absorb red more strongly than green"
+        );
+        assert!(mean(&rendered, 1) > 180.);
+
+        req.document.materials[0]["beaverGlassFrosting"] = serde_json::json!(0.56);
+        req.denoise = denoise::Settings::default();
+        req.samples = 128;
+        let reference = cpu(&req);
+        let rendered = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        for c in 0..3 {
+            assert!((mean(&reference, c) - mean(&rendered, c)).abs() < 12.);
+        }
+        assert!(mean(&rendered, 1) > mean(&rendered, 0) + 25.);
+    }
+    // Emission gives an exact CPU/GPU reference independent of Monte Carlo PDFs.
+    let mut doc = Document::sphere();
+    doc.materials[0]["inputs"]["emission_color"] = serde_json::json!({"value":[1.,0.1,0.]});
+    doc.materials[0]["inputs"]["emission_luminance"] = serde_json::json!({"value":[2.,2.,2.]});
+    let req = request(doc);
+    let reference = cpu(&req);
+    let rendered = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rendered.pixels[16 * 32 + 16],
+        reference.pixels[16 * 32 + 16]
+    );
+    assert_eq!(rendered.pixels[0].a(), 0);
+    // Every newly evaluated OpenPBR base input has a real texture binding.
+    {
+        use base64::Engine;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([192, 96, 48, 255]),
+        ))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        let mut doc = Document::sphere();
+        doc.materials[0] = crate::document::material("OpenPBR mapped base", [0.5; 3], 0., 0.4);
+        for (key, value, channel) in [
+            ("base_weight", 1., 0),
+            ("specular_weight", 1.2, 0),
+            ("specular_ior", 2.7, 0),
+            ("specular_color", 1., 4),
+            ("emission_color", 1., 4),
+            ("emission_luminance", 0.2, 0),
+            ("fuzz_weight", 1., 0),
+            ("fuzz_color", 1., 4),
+            ("fuzz_roughness", 0.8, 0),
+        ] {
+            doc.materials[0]["inputs"][key] = serde_json::json!({"value":[value,value,value],"texture":{"data":data,"filename":"packed.png","channel":channel,"colorSpace":"linear","scale":[1.,1.],"offset":[0.,0.],"texcoord":0}});
+        }
+        let mut req = request(doc);
+        req.samples = 256;
+        req.options.key = 1.;
+        req.options.fill = 0.;
+        req.options.ambient = 0.5;
+        let reference = cpu(&req);
+        let rendered = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        for c in 0..3 {
+            let mut sum = 0.;
+            let mut count = 0.;
+            for (a, b) in reference.pixels.iter().zip(&rendered.pixels) {
+                if a.a() > 240 && b.a() > 240 {
+                    sum += (a.to_srgba_unmultiplied()[c] as f32
+                        - b.to_srgba_unmultiplied()[c] as f32)
+                        .abs();
+                    count += 1.;
+                }
+            }
+            assert!(count > 50.);
+            assert!(
+                sum / count < 8.,
+                "OpenPBR channel {c} error {}",
+                sum / count
+            );
+        }
+    }
+    // Import a real mtlx-context USD graph through the isolated SDK worker.
+    {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/OpenPBRStudy/OpenPBRStudy.usda");
+        let scene = crate::usd::import_request(
+            &path,
+            None,
+            &serde_json::json!({}),
+            &AtomicBool::new(false),
+            &std::sync::Mutex::new(String::new()),
+        )
+        .unwrap();
+        let mut req = request(scene.doc);
+        req.size = [256, 96];
+        req.samples = 64;
+        req.options.ambient = 1.;
+        req.options.key = 1.;
+        req.options.fill = 0.;
+        req.camera.distance = 1.8;
+        let reference = cpu(&req);
+        let rendered = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        let mut error = 0.;
+        let mut channels = 0.;
+        for (a, b) in reference.pixels.iter().zip(&rendered.pixels) {
+            if a.a() > 240 && b.a() > 240 {
+                for c in 0..3 {
+                    error += (a.to_srgba_unmultiplied()[c] as f32
+                        - b.to_srgba_unmultiplied()[c] as f32)
+                        .abs();
+                    channels += 1.;
+                }
+            }
+        }
+        assert!(channels > 1000.);
+        assert!(
+            error / channels < 8.,
+            "USD OpenPBR CPU/GPU error {}",
+            error / channels
+        );
+        let bytes: Vec<u8> = rendered
+            .pixels
+            .iter()
+            .flat_map(|p| p.to_srgba_unmultiplied())
+            .collect();
+        image::save_buffer(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/usd-openpbr-gpu.png"),
+            &bytes,
+            256,
+            96,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    // Real embedded color/packed-channel textures, UV1 and HDR linear radiance.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/TexturedTriangle.beaver");
+    let (doc, _) = Document::load(&path).unwrap();
+    let mut req = request(doc);
+    req.options.ambient = 1.;
+    req.samples = 256;
+    let reference = cpu(&req);
+    let gpu = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    for channel in 0..3 {
+        let average = |image: &ColorImage| -> f32 {
+            (12..20)
+                .flat_map(|y| {
+                    (12..20).map(move |x| {
+                        image.pixels[y * 32 + x].to_srgba_unmultiplied()[channel] as f32
+                    })
+                })
+                .sum::<f32>()
+                / 64.
+        };
+        let a = average(&reference);
+        let b = average(&gpu);
+        assert!(
+            (a - b).abs() < 8.,
+            "Texture/HDR channel {channel}: CPU={a}, GPU={b}"
+        );
+    }
+    // Tangent normal maps must affect shading and agree with CPU sampling.
+    use base64::Engine;
+    let mut doc = Document::sphere();
+    doc.materials[0]["inputs"]["base_metalness"] = serde_json::json!({"value":[0.,0.,0.]});
+    doc.materials[0]["inputs"]["specular_roughness"] = serde_json::json!({"value":[0.7,0.7,0.7]});
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        1,
+        1,
+        image::Rgba([240, 128, 190, 255]),
+    ))
+    .write_to(&mut bytes, image::ImageFormat::Png)
+    .unwrap();
+    doc.materials[0]["inputs"]["geometry_normal"] = serde_json::json!({"value":[1.,1.,1.],"texture":{"data":base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),"filename":"Normal.png","channel":4,"colorSpace":"linear","texcoord":0,"scale":[1.,1.],"offset":[0.,0.]}});
+    let mut normal = request(doc);
+    normal.samples = 64;
+    normal.options.key = 1.;
+    normal.options.fill = 0.3;
+    normal.options.ambient = 1.;
+    let reference = cpu(&normal);
+    let actual = context
+        .render(&normal, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    let error = (12..20)
+        .flat_map(|y| (12..20).map(move |x| y * 32 + x))
+        .map(|i| {
+            let a = reference.pixels[i].to_srgba_unmultiplied();
+            let b = actual.pixels[i].to_srgba_unmultiplied();
+            (0..3)
+                .map(|c| (a[c] as f32 - b[c] as f32).abs())
+                .sum::<f32>()
+                / 3.
+        })
+        .sum::<f32>()
+        / 64.;
+    assert!(error < 10., "Normal-map CPU/GPU mean error: {error}");
+    // Fully cut-out geometry must be transparent on GPU as well.
+    normal.document.materials[0]["inputs"]["geometry_opacity"] =
+        serde_json::json!({"value":[0.,0.,0.]});
+    normal.assets = SceneAssets::new(&normal.document);
+    normal.samples = 1;
+    let empty = context
+        .render(&normal, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    assert!(empty.pixels.iter().all(|p| p.a() == 0));
+    // A non-square export spanning a partial right-hand tile must retain projection.
+    let mut tile = request(Document::sphere());
+    tile.size = [TILE + 1, 17];
+    tile.full_render = true;
+    tile.options.ambient = 1.;
+    let mut progress = vec![];
+    let mut first_preview = None;
+    let mut last_preview = None;
+    let image = context
+        .render(&tile, &AtomicBool::new(false), |sample, images| {
+            progress.push(sample);
+            if let Some(images) = images {
+                first_preview.get_or_insert(sample);
+                last_preview = Some(images.raw);
+            }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(image.size, [TILE + 1, 17]);
+    assert_eq!(image.pixels[0].a(), 0);
+    assert!(image.pixels[8 * (TILE + 1) + TILE / 2].a() > 0);
+    assert_eq!(first_preview, Some(0));
+    assert_eq!(last_preview.unwrap(), image);
+    assert_eq!(progress.last(), Some(&tile.samples));
+    assert!(progress.windows(2).all(|p| p[0] <= p[1]));
+    // Cancellation is honored between bounded GPU dispatches.
+    let cancel = AtomicBool::new(false);
+    let mut req = request(Document::sphere());
+    req.samples = 2048;
+    assert!(
+        context
+            .render(&req, &cancel, |sample, _| {
+                if sample > 0 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            })
+            .unwrap()
+            .is_none()
+    );
+    // Denoising publishes an unmodified raw comparison and a separate reconstruction.
+    let mut filtered_request = request(Document::sphere());
+    filtered_request.samples = 8;
+    filtered_request.options.key = 1.;
+    filtered_request.options.fill = 0.3;
+    filtered_request.options.ambient = 1.;
+    let raw = context
+        .render(&filtered_request, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    filtered_request.denoise = crate::denoise::Settings {
+        enabled: true,
+        strength: 1.,
+        ..Default::default()
+    };
+    let mut pair = None;
+    let filtered = context
+        .render(&filtered_request, &AtomicBool::new(false), |_, images| {
+            if images.is_some() {
+                pair = images;
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let pair = pair.unwrap();
+    assert_eq!(pair.raw.pixels, raw.pixels);
+    assert_eq!(pair.filtered.unwrap().pixels, filtered.pixels);
+    assert!(
+        raw.pixels
+            .iter()
+            .zip(&filtered.pixels)
+            .filter(|(a, b)| a != b)
+            .count()
+            > 10
+    );
+    for (a, b) in raw.pixels.iter().zip(&filtered.pixels) {
+        assert_eq!(a.a(), b.a());
+    }
+    // A surface crossing the export-tile boundary has no denoising seam.
+    let plane = Document::obj(
+        "v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nf 1 2 3 4",
+        "seam".into(),
+    )
+    .unwrap();
+    let mut seam = request(plane);
+    seam.size = [600, 96];
+    seam.samples = 4;
+    seam.camera.distance = 1.4;
+    seam.options.ortho = true;
+    seam.options.focal = 120.;
+    seam.options.key = 1.;
+    seam.options.fill = 0.3;
+    seam.options.ambient = 1.;
+    seam.denoise = crate::denoise::Settings::default();
+    seam.full_render = true;
+    let tiled = context
+        .render_tiled(&seam, &AtomicBool::new(false), 512, None, None, |_, _| {})
+        .unwrap()
+        .unwrap();
+    let whole = context
+        .render_tiled(&seam, &AtomicBool::new(false), 1024, None, None, |_, _| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tiled.pixels, whole.pixels,
+        "Halo reconstruction must agree across the x=512 seam"
+    );
+    // The production worker retains the completed GPU render for PNG saving.
+    let destination =
+        std::env::temp_dir().join(format!("beaver-gpu-export-{}.png", std::process::id()));
+    let mut export = request(Document::sphere());
+    export.gpu = Some(crate::render_job::RenderGpu::Context(context.clone()));
+    export.denoise = crate::denoise::Settings::default();
+    export.options.ambient = 1.;
+    export.options.environment_background = true;
+    export.full_render = true;
+    let job = RenderJob::start(export, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !job.finished() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.outcome(), Some(Outcome::Complete));
+    assert!(job.backend().starts_with("GPU /"));
+    let image = job.take_final_image().unwrap();
+    let alpha = job.take_final_alpha().unwrap();
+    crate::render_job::write_png_with_alpha(&destination, &image, Some(&alpha)).unwrap();
+    let png = image::open(&destination).unwrap().to_rgba8();
+    assert_eq!(png.dimensions(), (32, 32));
+    assert!(png.get_pixel(0, 0)[0] > 10);
+    assert_eq!(png.get_pixel(0, 0)[3], 0);
+    assert_eq!(png.get_pixel(16, 16)[3], 255);
+    std::fs::remove_file(destination).unwrap();
+    // Device limits produce automatic CPU fallback, rather than a blank render.
+    let limited = Arc::new(device(wgpu::Limits {
+        max_storage_buffer_binding_size: 16,
+        ..Default::default()
+    }));
+    let mut req = request(Document::sphere());
+    req.gpu = Some(crate::render_job::RenderGpu::Context(limited));
+    let job = RenderJob::start(req, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !job.finished() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.outcome(), Some(Outcome::Complete));
+    assert!(job.backend().starts_with("CPU fallback:"));
+    assert!(job.take_image().is_some());
+    println!(
+        "GPU emission, texture/HDR parity, partial tiles, cancellation and CPU fallback passed"
+    );
+}
+
+#[test]
+#[ignore = "Requires native GPU and BEAVER_USD_SNAPSHOT pointing to a converted large USD scene"]
+fn native_large_usd_scene() {
+    let path = std::env::var_os("BEAVER_USD_SNAPSHOT").expect("Set BEAVER_USD_SNAPSHOT");
+    let scene = crate::usd::load_snapshot(Path::new(&path), "Import.json", true).unwrap();
+    assert!(scene.doc.triangles.len() > 2_000_000);
+    assert!(
+        scene
+            .assets
+            .warnings
+            .iter()
+            .all(|w| w.contains("preserved but not rendered")
+                && !w.contains("specular_roughness_anisotropy")),
+        "{:?}",
+        scene.assets.warnings
+    );
+    assert_eq!(scene.doc.usd.as_ref().unwrap()["recoveredMaterialX"], 54);
+    assert!(
+        scene
+            .doc
+            .materials
+            .iter()
+            .skip(1)
+            .all(|m| !m["inputs"].as_object().unwrap().is_empty())
+    );
+    let instance = wgpu::Instance::new(&instance_descriptor());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let limits = super::device_limits(&adapter);
+    println!(
+        "Large-scene adapter {}: storage {:.1} MiB, max buffer {:.1} MiB",
+        adapter.get_info().name,
+        limits.max_storage_buffer_binding_size as f64 / 1048576.,
+        limits.max_buffer_size as f64 / 1048576.
+    );
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: limits,
+        ..Default::default()
+    }))
+    .unwrap();
+    let context = GpuContext::new(device, queue, adapter.get_info());
+    let mut req = request(scene.doc);
+    req.assets = scene.assets;
+    assert!(
+        req.document
+            .materials
+            .iter()
+            .any(|m| m["beaverAnalyticLight"].as_bool() == Some(true)),
+        "Re-import this snapshot with the current bridge: the reference check requires authored finite lights"
+    );
+    let width = std::env::var("BEAVER_RENDER_WIDTH")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(512)
+        .clamp(64, 2048);
+    req.size = [width, (width as f32 * 9. / 16.).round() as usize];
+    req.samples = std::env::var("BEAVER_RENDER_SAMPLES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256);
+    req.denoise = crate::denoise::Settings::default();
+    req.bounces = 12;
+    req.options.key = 0.;
+    req.options.fill = 0.;
+    req.options.ambient = 1.;
+    req.options.transparent = false;
+    req.options.atmosphere = crate::viewport::DEFAULT_HAZE_DENSITY;
+    req.options.glass_softness = crate::viewport::DEFAULT_GLASS_SOFTNESS;
+    if let Some((camera, focal, scale)) = Camera::preferred_usd(&req.document) {
+        req.camera = camera;
+        req.options.focal = focal * scale * (req.size[0] as f32 / req.size[1] as f32);
+    }
+    let start = Instant::now();
+    let image = context
+        .render(&req, &AtomicBool::new(false), |samples, _| {
+            if samples.is_power_of_two() || samples == req.samples {
+                println!("Large-scene GPU samples {samples}");
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+    image::save_buffer(
+        std::env::var_os("BEAVER_RENDER_OUTPUT").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("target/playground-metal.png"),
+            std::path::PathBuf::from,
+        ),
+        &bytes,
+        req.size[0] as u32,
+        req.size[1] as u32,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    assert!(
+        image
+            .pixels
+            .iter()
+            .filter(|p| p
+                .r()
+                .max(p.g())
+                .max(p.b())
+                .saturating_sub(p.r().min(p.g()).min(p.b()))
+                > 15)
+            .count()
+            > 1000
+    );
+    println!(
+        "Large USD GPU render completed in {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_studio_directions_and_colors_match_cpu() {
+    let context = Arc::new(device(wgpu::Limits::default()));
+    let mut doc = Document::sphere();
+    doc.materials[0] = material("Diffuse", [0.6; 3], 0., 1.);
+    doc.materials[0]["inputs"]["specular_weight"] = serde_json::json!({"value":[0.,0.,0.]});
+    let mut req = request(doc);
+    req.samples = 16;
+    req.bounces = 1;
+    req.options.studio_colors = [[1., 0., 0.], [0., 1., 0.], [1.; 3]];
+    use crate::shader_presets::ShaderPreset;
+    req.options.painted_cinema.shadows = [0.52, 0.84, 0.77];
+    req.options.painted_cinema.highlights = [0.93, 0.72, 0.64];
+    req.options.painted_cinema.pigment = 0.8;
+    for shader in [
+        ShaderPreset::OpenPbr,
+        ShaderPreset::Toon,
+        ShaderPreset::PaintedCinema,
+    ] {
+        req.options.shader = shader;
+        for role in 0..2 {
+            for direction in [[0., 0., 1.], [0., 0., -1.]] {
+                req.options.painted_cinema.pass = if shader == ShaderPreset::PaintedCinema {
+                    role as u32 + 1
+                } else {
+                    0
+                };
+                req.options.key = if role == 0 { 1. } else { 0. };
+                req.options.fill = if role == 1 { 1. } else { 0. };
+                req.options.studio_directions = Some([direction; 3]);
+                let reference = cpu(&req);
+                let rendered = context
+                    .render(&req, &AtomicBool::new(false), |_, _| {})
+                    .unwrap()
+                    .unwrap();
+                let a = reference.pixels[16 * 32 + 16].to_array()[role] as f32;
+                let pixel = rendered.pixels[16 * 32 + 16].to_array();
+                let b = pixel[role] as f32;
+                assert!(pixel[1 - role] < 2, "{pixel:?}");
+                assert!((a - b).abs() < 8., "CPU {a}, GPU {b}");
+                if direction[2] > 0. {
+                    assert!(b > 20.);
+                } else {
+                    assert!(b < 2.);
+                }
+            }
+        }
+    }
+    req.options.key = 0.;
+    req.options.fill = 0.;
+    req.options.ambient = 1.;
+    req.options.shader = ShaderPreset::Toon;
+    for (ambient, lit) in [(0., false), (1., true)] {
+        req.options.transport.toon_shadow_ambient = ambient;
+        let reference = cpu(&req);
+        let rendered = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        let a = reference.pixels[16 * 32 + 16].r();
+        let b = rendered.pixels[16 * 32 + 16].r();
+        assert_eq!(b > 0, lit);
+        assert!(a.abs_diff(b) < 8, "CPU {a}, GPU {b}");
+    }
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_swift_parity_camera_lighting_and_export() {
+    let context = device(wgpu::Limits::default());
+    let mut document = Document::sphere();
+    let material = &mut document.materials[0];
+    for (key, value) in [
+        ("base_diffuse_roughness", [0.45; 3]),
+        ("coat_weight", [0.5; 3]),
+        ("coat_roughness_anisotropy", [0.5; 3]),
+        ("geometry_coat_normal", [0.2, 0.1, 0.98]),
+        ("thin_film_weight", [0.8; 3]),
+        ("thin_film_thickness", [0.27; 3]),
+        ("thin_film_ior", [2.0; 3]),
+    ] {
+        set_input(material, key, value);
+    }
+    let mut req = request(document);
+    req.camera.yaw = 0.;
+    req.camera.pitch = 0.45;
+    req.camera.roll = 0.23;
+    req.options.ambient = 0.;
+    req.options.key = 1.;
+    req.options.rim = 0.5;
+    req.options.studio_directions = Some([[0.55, 0.83, 0.], [0., 0., 1.], [-0.9, 0.1, 0.4]]);
+    req.options.studio_colors[2] = [0.2, 0.4, 1.];
+    req.options.lens = Some([0.11, 4.]);
+    req.options.ground = Some(-1.001);
+    req.options.shadow_softness = 0.1;
+    req.options.transparent = true;
+    req.options.reinhard = true;
+    req.samples = 32;
+    let cpu = cpu(&req);
+    let gpu = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    for image in [&cpu, &gpu] {
+        assert!(
+            image
+                .pixels
+                .iter()
+                .any(|pixel| (10..210).contains(&pixel.a())
+                    && pixel.r() == 0
+                    && pixel.g() == 0
+                    && pixel.b() == 0)
+        );
+    }
+    let mean_error = cpu
+        .pixels
+        .iter()
+        .zip(&gpu.pixels)
+        .map(|(a, b)| {
+            a.to_array()
+                .into_iter()
+                .zip(b.to_array())
+                .map(|(a, b)| a.abs_diff(b) as f32)
+                .sum::<f32>()
+        })
+        .sum::<f32>()
+        / (4 * cpu.pixels.len()) as f32;
+    assert!(mean_error < 12., "Mean Metal/CPU difference: {mean_error}");
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_image_layers_respect_depth_and_soft_alpha() {
+    use crate::plates::{Kind, add_plate};
+
+    let gpu = device(wgpu::Limits::default());
+    let folder = tempfile::tempdir().unwrap();
+    let plate = folder.path().join("half-alpha.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 128]))
+        .save(&plate)
+        .unwrap();
+    let mut req = request(Document::sphere());
+    req.samples = 96;
+    add_plate(
+        &mut req.document,
+        &req.camera,
+        &req.options,
+        1.,
+        Kind::Matte,
+        &plate,
+    )
+    .unwrap();
+    req.assets = SceneAssets::new(&req.document);
+    let mut linear = vec![[0.; 4]; 32 * 32];
+    gpu.render_with_output(
+        &req,
+        &AtomicBool::new(false),
+        None,
+        Some(&mut linear),
+        |_, _| {},
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(linear[16 * 32 + 16], [0., 0., 0., 1.]);
+    let [red, green, blue, coverage] = linear[2 * 32 + 2];
+    assert!((red - 1.).abs() < 1e-3, "{red}");
+    assert_eq!([green, blue], [0.; 2]);
+    assert!((0.3..0.7).contains(&coverage), "{coverage}");
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_multi_gpu_tiles_match_single_worker() {
+    // Open independent device contexts so the scheduler runs on single-GPU hosts too.
+    let first = device(wgpu::Limits::default());
+    let second = device(wgpu::Limits::default());
+    let mut req = request(caustics::test_document());
+    req.size = [35, 29];
+    req.sampling.chunk_edge = 16;
+    req.full_render = true;
+    let cancel = AtomicBool::new(false);
+    req.options.vignette = 0.4;
+    req.options.dither = true;
+    let render = |req: &Request, devices: &[&GpuContext]| {
+        let pixels = req.size.iter().product();
+        let mut alpha = vec![0; pixels];
+        let mut linear = vec![[0.; 4]; pixels];
+        let mut last_sample = 0;
+        let image = GpuContext::render_on_devices(
+            devices,
+            req,
+            &cancel,
+            Some(&mut alpha),
+            Some(&mut linear),
+            |sample, _| {
+                assert!(sample >= last_sample);
+                last_sample = sample;
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(last_sample, req.samples);
+        assert!(alpha.iter().any(|&value| value > 0));
+        (image, alpha, linear)
+    };
+    let whole = render(&req, &[&first]);
+    assert_eq!(whole, render(&req, &[&first, &second]));
+
+    let region = Rect {
+        x: 7,
+        y: 4,
+        width: 22,
+        height: 21,
+    };
+    req.region = Some(region);
+    let (image, alpha, linear) = render(&req, &[&first, &second]);
+    assert_eq!(region.crop_image(image), region.crop_image(whole.0));
+    assert_eq!(region.crop(req.size, alpha), region.crop(req.size, whole.1));
+    assert_eq!(
+        region.crop(req.size, linear),
+        region.crop(req.size, whole.2)
+    );
+}
+
+fn snapshot_environment_axes(settings: &serde_json::Value) -> [crate::document::V3; 3] {
+    use crate::document::{cross, dot, mul, sub, unit};
+    let matrix = &settings["sceneEnvironmentTransform"];
+    let mut axes = crate::viewport::IDENTITY_AXES;
+    if matrix.as_array().is_some_and(|array| array.len() == 16) {
+        let row = |r: usize| -> crate::document::V3 {
+            std::array::from_fn(|c| matrix[c * 4 + r].as_f64().unwrap_or(0.) as f32)
+        };
+        let x = unit(row(0));
+        let raw_y = row(1);
+        let y = unit(sub(raw_y, mul(x, dot(x, raw_y))));
+        let z = unit(cross(x, y));
+        let sign = if dot(z, row(2)) < 0. { -1. } else { 1. };
+        axes = [x, y, mul(z, sign)];
+    }
+    axes
+}
+
+/// CPU reference render of a converted USD snapshot with the Playground final
+/// display preset, for comparison with an external reference image.
+/// `BEAVER_RENDER_WIDTH`, `BEAVER_RENDER_SAMPLES`, `BEAVER_RENDER_BOUNCES` and
+/// `BEAVER_RENDER_OUTPUT` configure it; `BEAVER_RENDER_LINEAR` also writes the
+/// raw linear RGBA accumulation as little-endian f32.
+#[test]
+#[ignore = "Requires BEAVER_USD_SNAPSHOT pointing to a converted USD scene"]
+fn cpu_large_usd_scene_reference() {
+    let path = std::env::var_os("BEAVER_USD_SNAPSHOT").expect("Set BEAVER_USD_SNAPSHOT");
+    let scene = crate::usd::load_snapshot(Path::new(&path), "Import.json", true).unwrap();
+    let settings = scene.settings.clone();
+    let mut req = request(scene.doc);
+    req.assets = scene.assets;
+    let env = |name: &str, default: f32| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(default)
+    };
+    let width = env("BEAVER_RENDER_WIDTH", 320.) as usize;
+    req.size = [width, (width as f32 * 9. / 16.).round() as usize];
+    req.samples = env("BEAVER_RENDER_SAMPLES", 16.) as u32;
+    req.bounces = env("BEAVER_RENDER_BOUNCES", 12.) as u32;
+    req.options.transport.depth = [8, 12, 24];
+    req.options.transport.alpha_shadows = true;
+    req.options.key = 0.;
+    req.options.fill = 0.;
+    req.options.ambient = settings["sceneEnvironmentIntensity"].as_f64().unwrap_or(1.) as f32;
+    req.options.environment_axes = snapshot_environment_axes(&settings);
+    req.options.environment_background = true;
+    req.options.transparent = false;
+    let preset: serde_json::Value =
+        serde_json::from_str(include_str!("../../presets/OpenPBR-Playground-Final.json")).unwrap();
+    req.options.display_transform =
+        crate::imager::Cache::default().display(&preset["rustOcioDisplay"]);
+    if let Some((camera, focal, scale)) = Camera::preferred_usd(&req.document) {
+        req.camera = camera;
+        req.options.focal = focal * scale * (req.size[0] as f32 / req.size[1] as f32);
+    }
+    let start = Instant::now();
+    let cancel = AtomicBool::new(false);
+    let scene = crate::render_job::prepare_scene(&req, &cancel)
+        .unwrap()
+        .unwrap();
+    let mut film = Film::new(req.size[0], req.size[1]);
+    // Optional "x,y,width,height" pixel region, to examine details at full resolution.
+    if let Ok(region) = std::env::var("BEAVER_RENDER_REGION") {
+        let v: Vec<usize> = region
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        if let [x, y, width, height] = v[..] {
+            film.set_trace_region(crate::denoise::Rect {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+    }
+    for _ in 0..req.samples {
+        assert!(film.add_sample(&scene, &req.camera, &req.options, req.bounces, &cancel));
+    }
+    if let Some(path) = std::env::var_os("BEAVER_RENDER_LINEAR") {
+        let values: Vec<f32> = (0..req.size[0] * req.size[1])
+            .flat_map(|i| film.linear_pixel(i, &req.options))
+            .collect();
+        std::fs::write(path, bytemuck::cast_slice(&values)).unwrap();
+    }
+    let image = film.image(&req.options);
+    let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+    image::save_buffer(
+        std::env::var_os("BEAVER_RENDER_OUTPUT").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("target/playground-cpu.png"),
+            std::path::PathBuf::from,
+        ),
+        &bytes,
+        req.size[0] as u32,
+        req.size[1] as u32,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    println!(
+        "CPU USD reference render completed in {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
+}

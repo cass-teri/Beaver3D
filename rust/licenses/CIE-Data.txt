@@ -1,0 +1,31 @@
+CIE spectral data attribution
+
+The numeric OBSERVER table in rust/src/pathtrace/spectral.rs is adapted from:
+
+1. CIE 2019, Colour-matching functions of CIE 1931 standard colorimetric
+   observer, International Commission on Illumination (CIE), Vienna, AT.
+   DOI: https://doi.org/10.25039/CIE.DS.xvudnb9b
+   Dataset: https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer
+   License metadata: https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv_metadata.json
+
+2. CIE 2019, CIE standard illuminant D65, International Commission on
+   Illumination (CIE), Vienna, AT.
+   DOI: https://doi.org/10.25039/CIE.DS.hjfjmt59
+   Dataset: https://cie.co.at/datatable/cie-standard-illuminant-d65
+   License metadata: https://files.cie.co.at/Publications-datasets/CIE_std_illum_D65.csv_metadata_v2.json
+
+Both upstream datasets identify their license as Creative Commons
+Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+
+License: https://creativecommons.org/licenses/by-sa/4.0/
+Legal code: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Adaptation: Beaver3D samples the datasets every 10 nm from 380 to 780 nm,
+stores the values as Rust floating-point literals, combines them into one
+table, and scales the D65 distribution to 1 at 560 nm.
+
+The adapted numeric table is distributed under CC BY-SA 4.0. Retain the
+above attribution, source and license links, and indication of changes.
+Further adaptations of the data must follow the ShareAlike terms. No
+endorsement by CIE is implied. The original code surrounding the table
+is covered by Beaver3D's MIT License.

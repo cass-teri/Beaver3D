@@ -1,0 +1,43 @@
+[package]
+name = "beaver3d-rust"
+version = "0.10.1"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Cassandra Thompson"]
+description = "A desktop studio renderer with OpenPBR materials and progressive CPU/GPU path tracing"
+license = "MIT"
+repository = "https://github.com/cass-teri/Beaver3D"
+readme = "../README.md"
+publish = false
+
+[dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"] }
+rfd = "0.17.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "hdr", "exr"] }
+
+# Enable native GPU backends; eframe disables these when its defaults are disabled.
+wgpu = "27.0.1"
+
+base64 = "0.22"
+exr = { version = "1.74", default-features = false }
+
+bytemuck = { version = "1.25", features = ["derive"] }
+half = "2.7"
+pollster = "0.4"
+
+tempfile = "3"
+
+[dev-dependencies]
+naga = { version = "27.0.3", features = ["wgsl-in"] }
+
+[build-dependencies]
+cc = "1"
+naga = { version = "27.0.3", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSObject", "NSString", "NSURL"] }

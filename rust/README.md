@@ -1,0 +1,777 @@
+# Beaver3D
+
+Beaver3D is a desktop studio renderer built with egui and wgpu. A CPU depth-buffer rasterizer handles navigation. A portable compute path tracer progressively refines the idle view and falls back to CPU rendering when needed. Both display through GPU textures.
+
+## OpenPBR Playground parity fixes
+
+A CPU reference render of the public OpenPBR Shader Playground (ASWF DPEL),
+converted with Beaver's own USD bridge, showed five transport defects behind
+the gap from the supplied Arnold goal image. CPU and GPU path tracing now share
+these fixes:
+
+- **Spec ranges.** Authored colours, weights, roughnesses and anisotropies are
+  clamped to OpenPBR's [0, 1] ranges before they reach the reference BSDF.
+  The Playground's paper and orange-juice foam use `colorcorrect gain=4`
+  subsurface colours (up to 4), which made those thin walls reflect and
+  transmit almost twice the light they received. Emission colour is not
+  clamped, because finite USD lights encode their radiance there.
+- **Media.** Free-flight sampling follows Adobe's
+  `openpbr_homogeneous_volume.h` spectral MIS helpers, so chromatic subsurface
+  and scattering media keep all three channels instead of collapsing each path
+  to one colour (the rainbow speckle in the jar water, robot, pacifier and
+  jelly toy). Scattering events sample lights, and they no longer consume the
+  surface bounce budget; up to 256 events are traced per path, with Russian
+  roulette after 32. The jar water's mean free path is about 0.01 cm.
+- **Translucent shadows.** Shadow rays pass straight through smooth
+  transmissive and subsurface surfaces using the reference
+  `openpbr_translucent_shadow_weight_and_prob` (Fresnel, coat and transmission
+  tint, probability from translucency and roughness), with interior media
+  attenuating by extinction. Paths that reach a light through those surfaces
+  receive the complementary weight, so light is not counted twice. This gives
+  the bottle its soft green shadow and lights the jar water and other media
+  through their boundaries. **Output → Path transport → Translucent shadows**
+  turns it off; glass caustics replace it when enabled.
+- **Light sampling.** Emitters are clustered per light and spatially, and each
+  shading point chooses a cluster by power over distance (with a 15% share by
+  power alone) before choosing a triangle. Previously the Playground's two
+  distant window lights took about two thirds of all light samples, which left
+  the lamp-lit table mostly unsampled. USD lights also no longer block the
+  shadow rays of other lights.
+- **Stability.** The C++ reference BSDF no longer compiles its assertions into
+  the CPU renderer. A grazing fuzz-normal assertion previously aborted CPU
+  renders of the Playground.
+
+`cpu_large_usd_scene_reference` (ignored by default) renders a converted
+snapshot on the CPU with the Playground display preset:
+
+```sh
+BEAVER_USD_SNAPSHOT=/path/to/snapshot BEAVER_RENDER_WIDTH=480 \
+BEAVER_RENDER_SAMPLES=64 cargo test --release cpu_large_usd_scene_reference -- --ignored
+```
+
+`BEAVER_RENDER_REGION=x,y,width,height` traces part of the frame and
+`BEAVER_RENDER_LINEAR` also writes the linear accumulation. The Playground
+preset now enables translucent shadows, disables photon caustics and uses +1
+stop of exposure: with ACES 1.0 SDR at 0 stops the corrected render is about one
+stop darker than the Arnold title image, and +1 stop matches its luminance
+distribution.
+
+## OpenPBR 1.1.2 correction
+
+CPU and GPU path tracing now use the same pinned Adobe OpenPBR BSDF, including
+its diffuse, metallic edge-tint, dielectric, multiple-scattering, coat, fuzz,
+thin-film, emission, and interior-volume calculations. The GPU version is
+translated from the reference GLSL at build time. See [reference dependencies](vendor/README.md)
+for revisions, licenses, shader compatibility lowering, and build requirements.
+
+Material import preserves RGB texture channels, converts declared input primaries
+with OpenColorIO, inherits MaterialX document color spaces, and defaults OpenPBR
+lengths to centimeters independently of USD stage units. Missing OpenPBR color
+metadata defaults to ACEScg; the renderer works in linear Rec.709. Unsupported
+color spaces report an error instead of being treated as an approximate match.
+Height-to-normal and four-corner ramps can be baked alongside the existing graph
+subset. Source layers and textures remain unchanged.
+
+USD opinions authored over a referenced MaterialX graph (at
+`<material>/<node>.inputs:*`, as `materials/material_assignment.usda` does for 24
+Playground materials) now apply to the recovered graph, including colour-space-only
+opinions on texture files. Existing graph connections keep precedence, as in USD.
+Material textures with 8 bits per channel are stored as 8-bit texels (4 bytes
+instead of 16) and may be up to 16384 pixels per edge; float textures keep the
+4096-pixel limit.
+
+Automatic haze, automatic glass softening, and the filename-based playground
+bottle frosting have been removed. Explicitly authored Beaver look settings
+still apply. Re-import older USD snapshots to obtain corrected material data.
+Raster navigation remains an approximate lighting preview; path tracing is the
+material reference. Texture-resolution and subdivision budgets can still limit
+USD scene fidelity, independently of the material model. Earlier version notes
+below describe the previous implementation.
+
+Windows uses DirectX 12 and a packaged Microsoft DXC runtime. The build stages
+`dxcompiler.dll`, `dxil.dll`, and `dxc-licenses/` beside both the app and native
+tests; distribute these companions with the executable. Shader debug output is
+disabled to keep DXC optimization enabled; API validation remains available.
+The runtime is pinned and downloaded only by the setup command below, with an
+explicit SHA-256 check. The build itself works offline after setup.
+
+The material-model, texture-decoding, USD importer, and static GPU checks pass.
+Native pipeline compilation is checked without dispatching work. Vulkan remains
+unverified: its compile-only check was stopped after reaching roughly 20 GB of
+host memory, prompting the Windows switch to DX12/DXC. First compilation of the
+full reference shader can take several minutes. Visual parity remains pending
+the user's test; no further playground render or automatic app launch was run.
+
+## Run
+
+A final-quality settings preset for the supplied Playground scene is available
+in [presets/OpenPBR-Playground-Final.json](presets/OpenPBR-Playground-Final.json).
+Load it through **Presets → Load studio preset…** after importing the USD. The
+updated loader merges this preset's rendering/display settings while retaining
+the scene camera, lighting, and environment. See [preset settings and scope](presets/README.md).
+
+Install stable Rust (1.88 or newer), then from the repository root:
+
+On Windows, provision the pinned DXC runtime once (Python 3, standard library only):
+
+```sh
+python rust/tools/setup_dxc_runtime.py
+```
+
+```sh
+cargo run --release --locked --manifest-path rust/Cargo.toml
+```
+
+The code targets macOS, Windows, and Linux. Only macOS has been verified locally. The repository includes a three-OS CI build/test matrix. Linux needs a graphical desktop, graphics drivers, X11/Wayland libraries and an XDG desktop portal for native file dialogs; see the workflow for build packages.
+
+To build a double-clickable macOS app:
+
+```sh
+sh rust/build-macos.sh
+```
+
+Output: `dist/Beaver3D.app`. The bundle is locally ad-hoc signed; distributing to other Macs requires developer signing/notarization. Windows/Linux run the executable produced by Cargo.
+
+## Render regions and renderer presets
+
+Enable **Render region** in the Output panel and enter X, Y, width, and height
+in output pixels. X and Y start at the top left. The viewport outlines the
+region and the final image uses the region's dimensions. Tracing preserves
+the full-frame camera and includes neighboring pixels needed by denoising and
+the style finish. Raster output is cropped after rendering.
+
+In the renderer controls, expand **Viewport refinement** or **Final render**
+to set that target's kernel, backend, or surface-bounce override. Both targets
+inherit the shared values by default. Each target's **Renderer presets** menu
+saves and recalls its overrides, sample count, and output settings. Final
+presets also include framing and the render region. Named presets are stored
+in the project.
+
+## Distributed final rendering
+
+Install a build from the same Beaver3D source and lockfile on every worker. Make
+the executable available as `beaver3d-rust` in the worker's noninteractive SSH
+PATH. On macOS the packaged executable is `Beaver3D.app/Contents/MacOS/Beaver3D`.
+Configure public-key authentication and verify each worker's host key before
+launching the coordinator from a terminal.
+
+```sh
+BEAVER_RENDER_NODES=render-a,renderer@render-b \
+BEAVER_RENDER_CACHE="$HOME/Library/Caches/Beaver3D/render-tiles" \
+BEAVER_RENDER_KIB_PER_SEC=16384 \
+./dist/Beaver3D.app/Contents/MacOS/Beaver3D
+```
+
+Start a final render from the Output panel. Each listed host or SSH alias runs
+one CPU worker and requests another tile when it finishes its current one.
+The coordinator sends the evaluated scene and embedded assets once per worker.
+It assembles the linear accumulation and applies final denoising and display
+settings. If a node disconnects or times out, the coordinator traces its
+unfinished tiles locally. The status bar reports completed tiles. Adaptive
+sampling, Info Channel, and the neural radiance cache continue to use local
+rendering.
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `BEAVER_RENDER_NODES` | Unset | Enables distributed rendering for up to 32 comma-separated SSH hosts or aliases. Use SSH configuration for custom ports. |
+| `BEAVER_RENDER_TILE_EDGE` | 64 | Tile edge in pixels, from 8 to 256. |
+| `BEAVER_RENDER_KIB_PER_SEC` | 0 | Optional per-node application payload rate in KiB/s. Zero leaves transfers unpaced. |
+| `BEAVER_RENDER_SNAPSHOT_MIB` | 512 | Maximum scene snapshot size per worker, from 1 to 512 MiB. Larger scenes use the local renderer. |
+| `BEAVER_RENDER_TIMEOUT_SECS` | 300 | Maximum time without progress on a worker connection, from 10 to 86,400 seconds. Allow enough time for scene setup and a full tile. |
+| `BEAVER_RENDER_CACHE` | Unset | Enables an on-disk cache of complete tiles keyed by renderer build and scene snapshot. Interrupted renders can reuse completed tiles on the next attempt. |
+
+Use workers you trust with the scene and its embedded textures. A configured
+cache retains the scene snapshot and render tiles until you remove them.
+
+## Features restored from the Swift edition
+
+- **Workspace** has eight independently dockable panels. Drag a header onto another
+  panel to reorder it, or onto a dock's drop area. Use the header menu or the
+  viewport **Panels** menu to float a panel in a native window or reset layout.
+  Dock placement and ordering are saved. Closing a floating window returns the
+  panel to its default dock.
+- **Camera** offers scene-camera selection, Save/Restore View, and perspective
+  depth of field with F-stop and focus distance. Imported USD cameras retain roll,
+  projection, and authored optics. Shift snaps rotation rings to 15° steps.
+  The Rotate inspector also offers a configurable step for its axis buttons.
+- **Lighting** includes editable key, fill, and rim lights, key shadow softness,
+  the imported-light switch, and the five Swift lighting looks. Custom lighting
+  presets keep their environment image and appear in the Lighting panel. The
+  macOS app can read the old custom library. Use **Presets** to save or load a
+  full studio settings JSON file, including framing and camera.
+- **Output** supports the export shadow catcher, the Filmic and legacy Reinhard
+  view transforms, and up to 128 path-tracing bounces. Ground shadows are
+  composited into PNG alpha or the chosen background. The optional sharp-glass
+  caustics estimator uses the CPU and finite emitters. Its radius trades detail
+  for noise.
+- **Materials** expose the complete Swift parameter set. CPU and GPU path tracing
+  evaluate rough diffuse, thin-film interference, RGB dispersion, transmission
+  scattering, anisotropic subsurface walks, and separate coat normals and tangents.
+  These implementations use Rust's layered RGB renderer and can differ from
+  the former Swift Metal renderer. The navigation rasterizer approximates lighting
+  and supported surface effects.
+- **Asset** exposes subdivision levels 0–3 when a retained USD source is available.
+  Apply the new level with the frame and variant controls. Meshes can fall back to
+  a lower level when they exceed the refinement budget. This re-evaluates authored
+  materials from the retained source.
+- **Projects** save in place after a portable Rust project has been opened or saved.
+  **Save as** creates a separate project. The packaged macOS app also reads
+  native Swift `Asset.scn` and `Camera.scn` archives through a bundled SceneKit
+  converter. Save a new portable copy from Rust to use the project on other OSes.
+
+### ZBrush GoZ and SpaceMouse
+
+Use **File → Import GoZ SubTools** or drop one or more `.GoZ` files. Imported
+SubTools keep their PolyGroups, face-corner UVs, PolyPaint, and supported color
+and normal maps. Later transfers replace matching source paths while preserving
+the other SubTools and the studio rig. The bridge receives geometry from ZBrush.
+
+On macOS, build the app and run
+`python3 rust/tools/install_goz.py --install` to register it with an initialized
+ZBrush installation. Restart ZBrush and select Beaver3D from the GoZ application
+list. **File → Import latest GoZ** and **Append latest GoZ** read the shared transfer list.
+
+With the 3Dconnexion macOS driver installed, SpaceMouse translates and rotates
+the viewport camera on six axes. Its Fit button frames the current asset.
+
+## Surface shader presets
+
+Choose **Output → Surface shader** to apply a look to the whole scene.
+The viewport and PNG export share the selection, which is saved with the
+project. **Finish strength** adjusts the ink or paint applied over the
+lighting and palette. Existing projects without a selection open in **OpenPBR**.
+
+| Preset | Look |
+| --- | --- |
+| Toon | Clean lighting bands with restrained silhouette and crease lines |
+| Anime Cel | Cooler cel shadows, a pale rim, and fine violet ink |
+| Inked Comic | Bold contours, interior ink, and cross-hatched shadows |
+| Soft Cartoon | Smooth lighting and lightly drawn silhouettes |
+| Oil Paint | Two scales of contour-following paint with pigment variation and canvas weave |
+| Watercolor | Transparent pigment washes, granulation, and pooling around edges |
+| Gouache | Layered matte paint with simplified blocks of opaque color |
+| Soft Pastel | Layered chalk streaks and paper tooth |
+| Painted Cinema | UV-anchored pigment, soft shading, editable palette, and lighting passes |
+
+A geometry-aware finish uses depth, normals, and material boundaries to keep
+linework and paint on the intended surface. Brush marks and paper texture are
+composed in the rendered frame. The finish supports transparent PNGs and
+preserves emissive and transmissive surfaces. Path tracing adds cast shadows
+from studio and area lights and uses the existing glass shading for transmission.
+
+### Painted Cinema passes
+
+Choose **Painted Cinema** and select a **Render pass** to isolate key, fill,
+rim, ambient, mesh-light diffuse, specular accents, emission, or other
+transport. Other transport carries the camera environment and paths outside
+the painterly lighting model, including physical glass shading. The
+**Material base color** pass shows the textured surface color before lighting.
+
+Select **Composite** and open **Linear light mix** to grade the contributions before the
+display transform. Mix gains preserve the palette derived from the original
+lighting. Reset the mix to restore unity gains.
+
+Enable **OpenEXR export**, render, and click **Save EXR…** to save the selected
+pass or composite as a single RGBA float image. EXR uses the path tracer's
+sample averages before denoising, the paint finish, exposure, and display
+transforms. Render each pass with identical camera, lighting, and sample
+settings for external compositing. Add the eight lighting and transport RGB
+passes and use coverage alpha once. Base color is a utility pass.
+
+### Matte paintings and 2D effects
+
+In **Models → Add image layer**, choose **Matte painting** for a background
+plate or **2D effect** for a smaller foreground card. Beaver3D fits the image to
+the current camera on a planar proxy and embeds it in the project. Use a PNG
+with an alpha channel for smoke, sparks, and other soft edges.
+
+Select the layer in **Models** to move, rotate, scale, or adjust its opacity.
+The proxy stays in world space when the camera moves. Nearby geometry
+occludes it, and overlapping layers composite by depth. Cards contribute
+camera color while scene lighting, shadows, and reflections trace through
+them. Path tracing samples their alpha at render time, so soft edges converge
+as samples accumulate.
+
+## Reference framing and glossy convergence
+
+The viewport now fits the selected output frame inside the workspace, using the
+same crop and focal scale as PNG export. Changing **Output → Framing** updates
+both raster navigation and path tracing. New USD imports default to 16:9 and 128
+preview samples; existing saved project settings remain intact. **Restore scene
+camera** returns to the supported authored USD camera after navigation. Both the
+progressive and completed import paths apply that camera.
+
+CPU and WGSL use visible-normal GGX sampling for base reflection, coat and rough
+glass, with matching reflection/refraction PDFs for MIS. This reduces wasted
+samples and large grazing-angle weights while retaining the existing BSDF.
+Rough-glass events on the wrong macro-surface hemisphere are rejected rather
+than interpreted as a different event. These changes improve convergence; full
+OpenPBR lobe and color-management parity with the supplied goal remains pending.
+
+## OpenPBR fuzz and reference validation
+
+CPU and GPU path tracing now evaluate the Disney volume LTC fuzz layer using
+the coefficients bundled with Adobe OpenPBR. Fuzz weight, color and roughness
+support textures and material controls. The layer attenuates the underlying
+coat/base and uses a matching LTC sampler and MIS PDF. Its sampling probability
+is a bounded reflectance heuristic; this remains a layered renderer rather than
+full OpenPBR conformance. Raster navigation does not evaluate fuzz.
+
+GPU camera coverage now comes from the primary intersection, separately from
+bounce termination, and the integrator reuses that intersection. Native tests
+cover textured fuzz CPU/GPU agreement, partial-tile alpha and halo consistency.
+An independent hemisphere integral checks sampled fuzz energy at multiple views
+and roughness values. The lookup data retains its Apache-2.0 attribution.
+
+The large playground check now requires a current snapshot with finite lights;
+older snapshots were incorrectly usable with the test's studio lights disabled.
+Re-import the source USD to refresh old snapshots. `BEAVER_RENDER_WIDTH` controls
+the reference check width (default 512), alongside `BEAVER_RENDER_SAMPLES`.
+
+## Glass convergence follow-up
+
+CPU and WGSL now apply decoded normal-map variance to the rough dielectric lobe
+as well as base reflection. Unmapped smooth glass retains its authored roughness.
+Russian roulette compensates for the reversible radiance scaling at dielectric
+interfaces, preserving more paths through nested glass without changing their
+transport weights or clamping highlights. These changes target glass sparkle and
+convergence; they do not implement missing OpenPBR lobes or reference OCIO color
+management.
+
+## Skin and subsurface scattering
+
+Choose **Material → Apply material preset → Skin** to set up a dielectric
+surface with subsurface scattering. The preset uses separate diffuse and
+subsurface tints and lets red light travel farther than green or blue. If the
+material already has a base color map, the preset uses it for subsurface color
+unless a dedicated map is assigned.
+
+Adjust **Subsurface weight** and open **Subsurface scattering** to edit the
+color, radius in centimeters and RGB radius multipliers. Each input also accepts
+a texture map. CPU and GPU path tracing use a bounded, isotropic random walk
+with a diffuse exit. Closed geometry gives light a path through thin features
+such as ears. The effect is visible in progressive path tracing and path-traced
+exports. Raster navigation uses the surface color and roughness.
+
+## Glass, authored lighting and presentation (0.10)
+
+A TIFF decode correction removes the false rainbow/static color pattern from
+RGB TIFFs carrying a fourth sample marked `ExtraSamples=Unspecified`, including
+the playground wall textures. A private header copy lets the decoder reconstruct
+all four stored samples correctly; the unspecified sample is then discarded as
+opaque padding. Original source/project texture bytes are preserved. The
+regression fixture covers LZW compression with horizontal prediction. Reopening
+an existing project applies this texture fix without changing its materials.
+
+The CPU and WGSL path tracers now render isotropic dielectric reflection and
+refraction, exact dielectric Fresnel/TIR, smooth delta transmission, thin-wall
+transmission, and colored Beer–Lambert absorption in up to eight nested closed
+solids. Transmission weight/color/depth maps are evaluated at the hit. Imported
+USD absorption depths are converted from stage units into the normalized render
+scene. `rustCamera` remains the navigation model. This is a layered extension of
+the existing BSDF, not the complete Adobe reference OpenPBR implementation.
+
+A GGX coat lobe attenuates the underlying layer and supports coat weight,
+roughness, IOR and color maps. **Material** now exposes transmission, absorption
+color/depth, and coat controls. Closed surfaces require consistent outward
+winding. Cameras starting inside media, intersecting/nonmanifold volumes, volume
+scattering in transmissive glass, dispersion, thin film, anisotropy, and separate coat
+normals remain unsupported. Thin-wall transmission is an ideal straight-through
+sheet model. Rough-glass caustics still converge through ordinary path sampling.
+
+USD rectangle and sphere lights become finite emissive surfaces in the render
+snapshot, with authored transforms, color, intensity, exposure and normalization.
+They participate in the existing emitter MIS/BVH, reflections, refractions and
+shadows, but are hidden from primary camera rays and raster navigation. Spheres
+use a 12 × 24 tessellation. New imports with finite lights disable the extra
+studio key/fill lights; those controls remain available. Textured lights,
+color-temperature evaluation, non-unit diffuse/specular light multipliers and
+other light types still need additional work. Light geometry does not enlarge
+Fit bounds.
+
+Smooth Catmull–Clark USD cages now receive one uniform subdivision level before
+triangulation, including shared position topology, boundary rules, face-varying
+UV seams (face-varying UVs are smoothed on their own topology according to
+`faceVaryingLinearInterpolation`; `cornersOnly`/`cornersPlus2` follow `cornersPlus1`
+and `all` stays linear), holes, material subsets, stage units/up axis and mirrored transforms.
+The bridge accepts `subdivisionLevels` 0–3. **Output → Renderer → Max USD
+subdivision level** caps that request for all USD meshes on import, append and
+re-evaluation. The default cap is 3 and a cap of 0 uses the control cage. For an
+already evaluated USD stage, use **Apply frame, variants and subdivision** in
+the Scene panel to rebuild the geometry with the current output settings.
+**Adaptive USD subdivision** optionally chooses the level separately for each
+mesh using its root-mean-square cage edge length in world-space meters.
+**Adaptive LOD bias** targets 10 cm edges at zero. Each +1 halves the target
+length and each −1 doubles it. The requested subdivision level and renderer
+cap still apply. Import, append and stage re-evaluation all use this setting.
+Camera movement leaves the evaluated mesh intact. Animated transforms or points
+can change the selected level when evaluating another USD frame.
+Refinement is bounded to cages with at
+most 50,000 faces and a 400,000-quad step budget. Creased/corner-tagged, Loop,
+unsupported-boundary and larger cages retain the existing smooth control-cage
+fallback with diagnostics. UVs interpolate linearly inside each face; adaptive
+OpenSubdiv conformance and displacement are not implemented. Source USD cages
+remain in the packaged source for re-evaluation.
+
+Both raster and path-traced display use the same fitted filmic curve after
+exposure and before sRGB encoding. This is a display approximation, not an OCIO
+reference match. **Output → Framing** adds a 16:9 crop that preserves the square
+frame's horizontal coverage, for both raster and path-traced PNGs. New USD imports
+use 256 export samples and 12 bounces; existing explicit project settings remain
+saved. The raw/denoised preview switch remains available.
+
+Reconstruction now includes a robust local luminance-outlier pass and a local
+variance estimate. Transmissive first hits avoid the widest spatial pass to
+retain refracted detail. Raw accumulation and alpha are unchanged; strength zero
+still bypasses reconstruction exactly. The combined reconstruction halo is 15
+pixels. Filtering is biased and can soften detail; higher samples are still
+useful.
+
+Re-import the original USD, or re-evaluate its retained source, to recover the
+new light geometry and subdivision in older snapshots. Build with
+`sh rust/build-macos.sh`; the resulting **Beaver3D.app** is version 0.10.0.
+The build refreshes the bundle's modification date as well as replacing its
+executable atomically.
+
+Validation includes Snell/Fresnel/TIR and rough-glass/coat sampled-energy tests,
+colored-glass CPU/Metal agreement, finite-light import normalization, subdivision
+cube positions and UV seams, raw-preserving firefly removal, and halo-tile export
+checks. The playground snapshot contains 8,727,109 triangles, 54 recovered
+MaterialX materials and five finite lights. The native comparison is saved as
+`rust/target/playground-metal.png`.
+
+## Render convergence and preview sharpness (0.9)
+
+The path tracer now explicitly samples emissive mesh triangles on both CPU and GPU. Selection uses area and estimated texture emission, with nonzero support for small bright texels. Shadow rays respect geometry and cutout opacity. Light samples and BSDF-hit emission use matching solid-angle PDFs and MIS, reducing the rare, very bright contributions that previously appeared as colored speckles. Camera-visible emissive objects retain their brightness; no radiance clamp is applied to raw samples.
+
+HDR environments now use a solid-angle-weighted importance distribution. Every source texel contributes to a bounded sampling grid, so small bright regions are retained; a uniform support floor covers dark regions and bilinear texture boundaries. Rotation and BSDF-miss MIS use the same proposal. The base-surface model also adds an approximate normal-map specular anti-aliasing term from filtered normal length. The original material values remain unchanged.
+
+Default path previews are **800 pixels wide at 64 samples**, replacing the 384-pixel/32-sample default. **Output → Path Tracing → Preview width** offers 384, 512, 800 and 1024 pixels. The height follows the viewport aspect ratio, bounded to 1024. GPU previews render as one progressive frame up to 1024×1024; large PNG exports retain the existing 512-pixel halo-tiled path. Existing explicit sample settings are preserved. Higher resolution/sample targets require more work, and low-sample frames remain noisy while refining.
+
+Tests verify emissive sampling reduces measured low-sample error, matches a BSDF-only energy reference, and respects blockers/cutouts. HDR tests verify PDF normalization, rotation, retained bright regions and variance reduction against cosine sampling. Native Metal tests compare CPU/GPU area-light estimates and cover the full 2.92-million-triangle scene. Raw/denoised comparison, alpha, export, cancellation and halo-tile regressions remain in place.
+
+These are sampling and preview-quality improvements. At version 0.9, glass/transmission, coat, subsurface, and authored light rigs were still pending.
+
+## Shader Playground material/GPU fix (0.8)
+
+External `.mtlx` references attached to USD material prims now resolve without a `usdMtlx` file-format plugin. The bridge reads the explicitly referenced MaterialX material, reconstructs its graph in a private USD session, and keeps binding by USD path. Original layers and textures are never edited. MaterialX graph support includes color correction, 16-bit PNG sources, normal-map channel conversions and HDR results represented as a PNG16 texture plus a multiplier. Bakes keep their source resolution within a 32M-texel working budget (previously 1024 pixels for normal graphs and 2048 for other graphs) and are cached using graph values and image content. Results that are exact in 8 bits, such as the inverted-green channel shuffle of Substance normal maps, are stored as 8-bit PNG (sRGB for colours); other results remain lossless 16-bit linear PNG. Unsupported nodes still produce per-input diagnostics.
+
+UDIM files form cached atlases at **Output → Renderer → UDIM texture resolution** pixels per tile (1024, 2048 or 4096; default 2048, previously a fixed 1024), never upscaled, limited to 16384 per atlas edge and Beaver's 512 MiB image-decode allocation. Atlas coordinates retain UDIM placement and V orientation. The saved USDZ includes an override layer containing the recovered graph, atlas image bindings and UV transforms. A relocation test hides the original source directory and re-evaluates the USDZ successfully. Cache files live in the OS temporary directory under `beaver-usd-atlases-v2` and `beaver-usd-graphs-v8`; changed source images/graph values invalidate their entries.
+
+The editor requests the selected adapter's supported buffer capacities instead of wgpu's portable 128 MiB storage baseline. The Apple M5 exposes a 4096 MiB storage binding limit; the Shader Playground triangle buffer needs about 401 MiB. Texture arrays automatically fit a 2 GiB resident image budget (512 MiB before the Playground parity work), capped by the device's storage binding limit, updating every binding to the resized dimensions. This reduces resident texture resolution for large scenes in both GPU preview and GPU export, while retaining embedded source textures and CPU image data. Hardware or allocation failures still fall back to CPU with the actual requested/available buffer size in the reason.
+
+Supported perspective cameras named `_mainCU` or `_main` now frame the imported scene when they have no roll. Position uses stage units/up axis; the authored focal length stays in the UI and the sensor aperture supplies a separate film-scale setting. Other cameras retain Fit framing. Full camera models and imported analytic-light rendering remain pending.
+
+Verified against the user's Shader Playground asset: **2,916,653 triangles and 54 recovered MaterialX materials**, rendered directly on Metal. The explicit large-scene native test accepts a converted snapshot through `BEAVER_USD_SNAPSHOT` and writes `target/playground-metal.png`. At the time, layered material lobes, limit-surface subdivision and authored light rigs were still pending; `heighttonormal` and `ramp4` graphs currently report diagnostics.
+
+## USD loading fix (0.7.1)
+
+Geometry is now converted in array batches and appears before material textures, graph baking, environments and USD source packaging finish. On the StudioRobot regression asset, the release worker measured approximately 0.46 seconds to geometry and 0.62 seconds to full import on Apple M5, excluding the viewport's first raster frame. See [the profiling report](benchmarks/usd-import.md) for the original bottleneck, measurement limits, tests and a repeatable `--benchmark-usd FILE` command. Cancellation/failure restores the previous scene; saving, export and material editing wait for the completed material stage.
+
+## Phase 7: USD OpenPBR material graphs
+
+Version 0.7 follows `mtlx` USD surface terminals into OpenPBR shader networks, including NodeGraph outputs and material interface inputs. Materials retain USD prim paths and shader IDs, so similarly named materials remain separate. Resolved OpenPBR inputs remain in the portable material document, including parameters beyond the Rust shading model. The packaged USD source retains the original graphs, including unsupported connections.
+
+The importer now evaluates common pointwise MaterialX nodes: multiply, add, subtract, divide, mix, invert, extract/separate, combine3, clamp, power, remap, constant, convert/dot, and normalmap. Image math runs in linear light; alpha remains raw. Result textures are lossless 16-bit linear PNGs, with named UV sets and placement retained. Direct high precision image bindings remain supported. Graph baking supports 8-bit images and 16-bit PNGs up to 4096×4096, with shared dimensions/UV placement for multiple images. Outputs are bounded previews; HDR results use a texture multiplier. Arbitrary procedural nodes, external MaterialX source-asset shaders, displacement and general procedural graphs remain unsupported and generate diagnostics where encountered. Version 0.8 adds explicitly referenced MaterialX documents and UDIM preview atlases. Supported inputs can still load when a different input fails.
+
+Raster, CPU and GPU rendering now evaluate base weight, dielectric specular weight/color/IOR, and emission color/luminance, including their textures, alongside the existing base color, metalness, roughness, normal and cutout inputs. The Material panel exposes the added controls and texture slots. IOR-derived normal-incidence reflectivity follows the OpenPBR specular-weight convention; the renderers still use the existing approximate GGX/Schlick base model rather than the complete reference OpenPBR BSDF. Emission intensity is not a calibrated photometric pipeline.
+
+Earlier builds warned about unsupported layered material and geometry inputs while retaining their authored values and textures.
+
+Open [tests/fixtures/OpenPBRStudy/OpenPBRStudy.usda](tests/fixtures/OpenPBRStudy/OpenPBRStudy.usda) with **Import scene** for a four-sphere material study. The generator lives in `tools/create_openpbr_fixture.py`. Tests exercise context preference, interfaces, NodeGraphs, named UVs, packed alpha, linear graph math and 16-bit output, package reload, base reflection controls, textured emission, and native Metal/CPU agreement.
+
+## Phase 5: guided denoising and raw comparison
+
+Version 0.5 adds **Output → Denoising → Denoise render**, a **Strength** slider (default 0.50), and **Show raw preview**. Denoising is enabled by default for progressive path tracing and path-traced PNG export, on both CPU and GPU backends. The raw comparison is viewport-only: it switches between retained images immediately and does not restart the render or change export settings. Changing enable/strength settings restarts preview refinement. Strength zero bypasses reconstruction exactly.
+
+The denoiser runs on CPU in linear light before the display transform. CPU and GPU tracing measure per-pixel luminance and chroma variance from the camera samples. Three edge-aware à-trous passes combine those estimates with center-ray normals, depth, textured albedo, roughness and material identity. Stable color and lighting detail resist smoothing, and firefly suppression requires both a local outlier and noisy samples. Refraction and optional atmospheric scattering use a separate transmission filter. Raw radiance, alpha, partial coverage, background and directly visible emitters are preserved.
+
+Dark pixels with residual chroma variance get a local color correction guided by
+geometric normals. Matching neighbor luminance before blending keeps shadow
+brightness and contrast intact across normal-map detail.
+
+Preview filtering updates at 4, 8, 16, … samples and at the final sample count. Raw frames continue updating between filtered frames. The viewport labels the selected image **RAW** or **DENOISED**. Exports reconstruct the final accumulated result when enabled and the start sample has been reached. CPU reconstruction uses bounded tiles; GPU export renders a 15-pixel overlap around each 512-pixel core tile, matching the filter's full support, then crops the result to avoid seams. Cancellation remains available during guide generation and filtering; PNG commit still happens only after reconstruction completes.
+
+The enable switch uses the `denoise` boolean. Strength uses the `rustDenoiseStrength` field. Raster preview/export is unaffected. The macOS packager replaces the executable by rename so updating a bundle does not truncate a running executable. Save your work and relaunch the app to load a newly built version.
+
+### Denoising, compositing, and camera output
+
+- **Renderer → Denoising** has a starting sample and interval for viewport
+  reconstruction. Automatic mode starts at four samples and updates at powers
+  of two. Completion triggers a final reconstruction after the chosen minimum.
+  Atmospheric scattering can use the transmission filter, and Painted Cinema
+  passes can be denoised before PNG or linear EXR output. **2× AI upsampling**
+  traces final images at half width and height and reconstructs them with
+  trained, gradient-conditioned filters. The training script and inputs are
+  listed in `tools/train_upsampler.py`.
+- **Path Trace Post-Processing** applies bloom, glare and chromatic aberration
+  to linear radiance before the display transform. Linear OpenEXR data remains
+  scene-referred.
+- **Render Layer** isolates a model or USD mesh in the path tracer with
+  transparent coverage. Other objects still occlude and contribute to
+  lighting. **Painted Cinema → Render pass** includes shadow loss and glossy
+  reflection. **Linear light mix** composites the lighting AOVs before display.
+- **Render EXR layers…** traces the Painted Cinema composite and individual
+  passes into a floating-point multipart OpenEXR. It includes object and
+  material Cryptomatte parts with two ranked IDs per pixel. The passes trace
+  sequentially, so this takes longer than a single render.
+- **Deep OpenEXR** exports CPU path-traced visible point samples with a
+  per-pixel sample cap and merge tolerance in scene units. Render regions keep
+  the full-frame display window. Ground shadows, background and atmospheric
+  intervals are excluded from the deep sample geometry.
+- **Camera → Path traced projection** offers equirectangular panorama and
+  side-by-side stereo with eye separation and convergence. Depth of field
+  supports aperture blades and aspect ratio. For motion blur, **Capture shutter
+  start**, then move the camera, edit a model, or evaluate a USD frame with
+  matching topology. Shutter open and close are fractions of the captured
+  interval. Camera parameters persist in the project and geometry captures
+  live in the current session. These camera effects use CPU path tracing.
+
+## Phase 4: portable GPU compute
+
+Version 0.4 adds **Output → Path Tracing → Auto / prefer GPU** (the default) and **CPU renderer**. Both preview refinement and PNG export use this preference. The viewport shows the renderer actually in use, including the backend/device name or a CPU fallback reason. The preference is stored as the Rust-specific `rustRenderBackend` project setting.
+
+With multiple compute adapters, choose **All GPUs** in **Output → Renderer** to
+distribute tiles across devices for viewport refinement and final renders.
+Each device holds a copy of the render scene and takes another tile when it
+finishes its current one. Progress counts completed pixel-samples across all
+devices. If a GPU fails to initialize or render, the job restarts on the CPU.
+
+For out-of-core tracing, set **GPU buffer budget (MiB)** in **Output → Renderer**.
+If the scene exceeds the budget or the triangle or texture storage binding
+limit, the GPU uploads triangle and full-resolution texture pages on demand
+from host memory. The page cache is local to each tile. Samples replay with the
+same seed after a page fault. Automatic budgeting retains the usual texture
+resizing for resident scenes and can page oversized triangle buffers.
+The BVH, materials and light tables must fit on the device. Paged tiles use one
+sample lane, and an oversized tile working set or photon caustics that require
+paging trigger CPU fallback.
+
+The WGSL compute shader runs BVH traversal, the existing base-surface BSDF, textures, UV0/UV1, tangent normals, cutout opacity, environment sampling, indirect lighting and emission on the wgpu device already used by the editor. It targets Metal, Vulkan and DirectX 12 without requiring hardware ray-tracing extensions. Native execution has been verified on Metal / Apple M5; Vulkan and DirectX runtime testing is still needed. The existing three-OS CI matrix validates Rust builds and the WGSL shader offline.
+
+GPU export uses tiles of at most 512 × 512 pixels, with 32-bit floating-point radiance accumulation. Progress is weighted by completed pixel-samples across tiles. Cancellation is checked between bounded dispatches and during texture upload. Final PNG conversion, alpha encoding and atomic file commit use the same path as CPU export.
+
+Decoded images are shared with the CPU renderer, then uploaded as linear RGBA16F texture-array layers. GPU values above 65,504 are clipped to the half-float range, and half precision plus different random sequences can produce small CPU/GPU differences. Original embedded image bytes and environment files remain unchanged in saved projects. Identical decoded material images share an array layer. Array layers use the largest source dimensions; scenes exceeding device storage/texture limits or the 512 MiB image-array budget use the CPU renderer instead. Recoverable shader/resource errors also select CPU and report the reason. Choosing **CPU renderer** bypasses GPU compute explicitly.
+
+GPU acceleration does not add new OpenPBR layers; Phase 5 adds guided denoising for both backends. The material/rendering boundaries described below still apply.
+
+## Phase 3: progressive path tracing
+
+Version 0.3 enables **Progressive path tracing** in the viewport. Navigation and edits show the raster preview immediately, cancel old work and restart refinement after 400 ms of inactivity. The preview is bounded to 384 pixels wide and 512 pixels high, independent of display DPI, and defaults to 32 samples. Wireframe uses raster mode.
+
+**Output → Path Tracing** controls preview samples, render samples and surface bounces. **Render** defaults to a path-traced snapshot at the output resolution, 64 samples and four surface bounces. Both renderers accept 1–2,048 render samples and 1–32 bounces; the UI offers common values. Sample/bounce values use the integer settings `pathTraceSamples` and `pathTraceBounces`. Preview engine and sample preferences are Rust-specific settings.
+
+The background worker uses a triangle BVH. The CPU renderer uses up to eight CPU workers, leaving one logical CPU available where possible. Its textured base-surface model combines Fresnel-weighted diffuse reflection with isotropic GGX reflection, shadow rays, environment/BSDF multiple importance sampling, indirect bounces and Russian roulette. Untextured material emission is visible and can illuminate other geometry. Cutout opacity and both UV sets follow the raster texture conventions. Linear radiance accumulates before exposure, Reinhard display mapping and sRGB encoding. Transparent PNGs use antialiased coverage and straight alpha.
+
+Click **Render** to preview the current viewport in the right pane. During path tracing, the status bar shows sample progress and **Cancel render**. The render uses the scene and camera as they were when you clicked **Render**. Idle viewport refinement pauses while rendering. Once the render is complete, click **Save PNG…** to the left of **Render** to choose a destination. The app saves the completed image at the configured output resolution and keeps the preview visible. PNG encoding writes to a temporary file beside the destination and renames it into place after encoding succeeds.
+
+CPU and GPU modes share the same material model. Thin film, anisotropy and ground-shadow compositing remain pending. Guided denoising is available as described above. Key and fill are editable directional lights. Imported light rigs and their colors are not reproduced fully. Small bright HDR sources can need many samples, and large exports can be slow.
+
+## Phase 2: textures and environments
+
+Version 0.2 adds texture map controls to **Material**, HDR lighting to **Lighting**, and keeps environment files in Rust Save As projects. Choose **UV checker** to try texturing without an external image, then **Lighting → Studio dome** to try an embedded HDR environment. Both are stored in the same portable form as imported assets.
+
+Texture maps support PNG, JPEG and TIFF, embedded as OpenPBR data. Each binding has RGB/R/G/B/alpha selection, sRGB or linear interpretation, UV0/UV1 selection, repeat and offset. OpenPBR input values multiply sampled texels. Loading a map resets its multiplier to one; base color becomes a tint. Surface looks replace base color/metallic/roughness maps with uniform values. Other material inputs remain intact.
+
+Normal maps use tangent-space +Y. Opacity is an alpha cutout at 0.5, not blended translucency. Bilinear texture previews use up to 4K decoded maps.
+
+Radiance `.hdr` environments retain floating-point values above one. PNG/JPEG/TIFF environments are interpreted as sRGB. Environment strength, rotation and optional background affect the viewport and PNG export; transparent export hides the background while keeping illumination. The raster preview approximates diffuse irradiance and blurred reflections; the progressive path tracer samples environment radiance directly. Neither mode provides reference color-management matching. Version 0.6 also decodes EXR environments as linear HDR.
+
+## Working features
+
+- Orbit, pan, dolly, frame asset, perspective/orthographic cameras, focal length, wire overlay and composition guides.
+- Triangulated OBJ import (including normals, UVs and negative indices), plus drag-and-drop of meshes and project folders. Polygon faces use fan triangulation; concave polygons should be triangulated before import. OBJ material libraries are not imported.
+- Material slots, search, editable base color/tint, metallic and roughness, texture maps, and quick material looks.
+- Key/fill/environment lighting, exposure, HDR environment import/rotation, and a procedural studio dome.
+- Progressive idle refinement and asynchronous path-traced PNG export at 512–4096 pixels, with square framing, transparent backgrounds, progress and cancellation.
+- Portable project loading, Save, and Save As.
+
+Left-drag to orbit, middle/right-drag to pan, scroll to dolly, F to frame, Cmd/Ctrl-S to Save.
+
+## Portable projects
+
+A `.beaver` project is a directory. It contains `Asset.mesh.json` for the renderable mesh and embedded materials and `Studio.json` for studio settings. Beaver3D retains unknown settings fields and copies any original `Environment.*` file into the new project directory. Projects with multiple environment files are reported as ambiguous.
+
+Older portable meshes without UV1 use UV0 as a fallback. The packaged macOS app can also convert SceneKit-only projects.
+
+## Direct USD import (0.6)
+
+**Import scene** opens `.usd`, `.usda`, `.usdc`, `.usdz`, or OBJ; dropping a file works too. OpenUSD 26.11 resolves composition, references, payloads, native and point instances, visibility, material bindings and face subsets. The selected frame becomes a world-space triangle snapshot, with inverse-transpose normals, polygon triangulation, stage units/up axis and two named UV slots. USD Preview Surface and simple OpenPBR/MaterialX image connections map into the existing renderer. Missing assets and unsupported graph nodes appear in **USD scene report** in Properties.
+
+Imports run in an isolated, cancellable worker. Replacing a scene clears the viewport immediately. A neutral geometry preview appears while materials continue loading. Append keeps the current scene visible. Failure or cancellation restores the previous scene. A saved project contains its render snapshot and `Source.usdz`, packaged by OpenUSD with resolved dependencies. In the scene report, choose a frame or variant and click **Apply frame / variants** to re-evaluate the retained source. USD source data survives save and reload.
+
+This is import/render support, not full USD rendering parity: subdivision uses a smooth control cage; curves, volumes and analytic primitives are reported as unsupported. Authored camera/light descriptions are retained in the report, but rendering uses Fit framing and studio/environment lighting. General procedural shader graphs, UDIMs and complete OpenPBR lobes are not evaluated; the supported pointwise graph subset is described above. There is no USD editing/export workflow.
+
+For development on macOS, Windows or Linux, provision the local runtime once:
+
+```sh
+python3 rust/tools/setup_usd_runtime.py
+```
+
+Alternatively set `BEAVER_USD_PYTHON` to a Python 3.12 installation with `rust/tools/requirements-usd.txt` installed. `rust/build-macos.sh` provisions and bundles the relocatable runtime, including package licenses, so the Mac app requires no separate Python installation. Windows/Linux builds require the provisioned runtime or that environment variable; standalone installers for those platforms remain pending.
+
+EXR environment maps are decoded to linear HDR alongside Radiance HDR. Run `python rust/tools/test_import_usd.py` with the SDK runtime for composition/instance/frame/variant/package tests. The Rust integration test imports StudioRobot (58,734 triangles, seven material slots), renders it, then saves and reopens the retained USD source.
+
+## Verify
+
+```sh
+cargo test --locked --manifest-path rust/Cargo.toml
+cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+```
+
+Project fixtures live under `tests/fixtures/`. Tests exercise material/UV0/UV1 interchange, embedded texture metadata, HDR file preservation, native-archive-free reopening, packed channels and color conversion, UV sampling, normal/cutout rendering, environment rotation/transparency, project round trips, malformed geometry and OBJ indices.
+
+Renderer tests also cover BVH/brute-force agreement, parallel rays, BSDF reciprocity and sampled energy, indirect color bounce, cutout shadows, emission, camera projection, deterministic accumulation, alpha encoding and cancellation before/after progress. The app has been visually checked reaching its preview sample target on macOS.
+
+For native GPU regression checks on a desktop with compute access:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml native_compute_regression -- --ignored --nocapture
+```
+
+This explicit GPU test checks emission against CPU output, texture/HDR and normal-map agreement, cutout coverage, partial tiles, real GPU PNG export, cancellation and CPU fallback under deliberately restricted device limits. It is ignored in the default headless test run; the WGSL parser/validator and host-layout tests run normally.
+
+Denoising tests cover measured error reduction on a noisy constant signal, exact raw preservation, strength-zero bypass, normal/depth/albedo/material boundaries, emitter/background/coverage preservation, CPU preview/PNG agreement and cancellation. Full-frame and halo-tiled results match exactly in both synthetic tests and a native Metal render whose surface crosses an export-tile boundary.
+
+## Geometry performance baseline
+
+CPU and GPU tracing visit the BVH in depth-first order using subtree escape
+indices and compute slab reciprocals once per ray. GPU nodes occupy 32 bytes,
+and GPU denoising reuses the same scene geometry and BVH for its guides.
+
+A repeatable headless benchmark and measured Apple M5 results are in [benchmarks/README.md](benchmarks/README.md). Roughly five million untextured triangles completed the CPU workload, but raster navigation fell to about 2 FPS at 800×600. This is not a maximum scene-size guarantee. Use the benchmark to compare future viewport changes.
+
+### Blender files
+
+Import scene accepts `.blend` files, including geometry, UVs, material assignments,
+Principled BSDF values and image textures supported by Blender's USD exporter.
+Install Blender 4.1 or newer and make `blender` available on PATH, or set
+`BEAVER_BLENDER` to its executable path. On macOS the standard
+`/Applications/Blender.app` installation and Steam libraries are detected automatically (including additional
+libraries listed by Steam). The OpenUSD
+runtime described above is also required.
+
+Blender runs in the background with automatic file script execution disabled.
+The current saved scene/frame is exported with render evaluation, then imported
+through the cancellable USD pipeline. Textures are copied into the temporary
+export and retained with the USD source when saving a Beaver project; the original
+`.blend` is unchanged. Re-evaluation uses that retained USD snapshot, so changes
+to the Blender file require importing it again. Procedural shaders and arbitrary
+node graphs are limited to Blender's USD Preview Surface conversion; bake these
+to image textures in Blender for predictable results. Animation is not exported.
+
+Run `python3 rust/tools/test_export_blend.py` for exporter API compatibility tests.
+
+### Substance Painter projects
+
+Import scene accepts `.spp` files through an installed, licensed Substance 3D
+Painter. macOS Adobe and Steam installations are detected automatically; set
+`BEAVER_PAINTER` to the executable for other locations. The bundled OpenUSD
+runtime performs conversion; Blender is not required for this importer.
+
+Beaver connects to Painter at `localhost:60041`, supporting IPv4 and IPv6 loopback
+listeners. It starts Painter with `--enable-remote-scripting` if the local scripting
+service is unavailable. If Painter is already running without scripting, close
+and relaunch it with that flag before importing. Painter must finish startup and
+any licensing dialogs before import can continue. Startup waits up to three minutes
+with elapsed-time progress. When another saved project is open, Beaver can switch
+to the selected SPP if Painter reports that the current project has no unsaved
+edits. Save any pending changes in Painter before retrying a switch. If the
+selected project is already open, Beaver imports its current state, including
+unsaved edits. Beaver never saves Painter projects.
+
+The importer exports a triangulated mesh, material assignments and available
+base color, roughness, metallic, OpenGL normal, emissive and opacity maps through
+a self-contained export configuration (no installed export preset is required). UV tiles use the existing
+USD/UDIM importer. Layer stacks, masks and procedural materials are flattened
+into textures; editable Painter layers do not transfer. Standalone height,
+displacement and additional shader channels are not imported. Renamed Texture Sets are matched using their original mesh material names. Unsupported stack
+layouts or unmatched mesh/material names fail instead of silently assigning
+textures to the wrong surface.
+
+Imported textures and a USD snapshot are retained in saved Beaver projects.
+The `.spp` is unchanged; reimport to refresh from Painter. Cancelling stops
+Beaver's bridge and leaves Painter open; an export already executing in Painter
+may finish there.
+
+Tests: run `rust/tools/test_painter_usd.py` with the OpenUSD runtime Python.
+With Painter scripting enabled and a sample available, set `BEAVER_TEST_SPP`
+and run `cargo test --manifest-path rust/Cargo.toml painter_import_retains --
+--ignored --nocapture` for mesh/texture import and project save/source reload.
+
+### Editable area lights
+
+In **Lighting → Scene lights**, choose **+ Add area light**. Select a light in
+that list or click its square viewport marker. Drag the red X, green Y or blue Z
+arrow to move along a world axis; drag the center square to move parallel to the
+camera view. Press Escape during a drag to restore its starting position. Drag
+elsewhere in the viewport to orbit as before.
+
+The inspector edits position, aim target, width, height, color, intensity and
+enabled state; **Delete light** removes it. Area lights emit toward their aim
+target and stay out of the camera image. Their wireframes and gizmos are editor
+overlays. They affect the navigation preview approximately and both CPU/Metal
+path tracing and PNG exports with sampled emission and shadows. The path-traced
+preview refines after movement stops. Light geometry and editable properties
+save in `.beaver` projects without changing model framing. This editor creates rectangular area lights. The existing **Key light** and
+**Fill light** also appear in Scene lights when the Lighting panel is opened.
+Select either to edit its color, intensity, position, and aim target or move it
+with its viewport gizmo. These settings persist with the project and apply to
+raster, CPU and Metal rendering. Moving a directional
+source changes its angle toward the aim target, rather than introducing distance
+falloff. Disable it with Enabled when required.
+
+### Append models
+
+**Import scene** and **Append model** accept USD, Blender `.blend`, Painter `.spp`,
+OBJ, GoZ meshes and `.beavergoz` transfer lists. Use **Open project** or **Append
+project** for `.beaver` projects. Both GoZ modes support selecting multiple
+SubTools and, on macOS, reading the latest ZBrush transfer. Import updates
+linked SubTools. Append adds independent copies, even when the same SubTool
+is already present. Hold Shift while dropping a scene or project to append it.
+Appended geometry keeps its authored coordinates and material/texture
+bindings; models with the same origin may overlap. The current camera, studio
+settings, lights and environment are preserved. Press **F / Frame asset** to
+frame all models after appending.
+
+USD/Blender/Painter append jobs install only a complete validated import, so
+cancelling or failing leaves the existing scene intact. Appended names appear
+in the Scene Collection. Saving a `.beaver` project retains the combined mesh,
+materials, textures, light edits and framing. The original USD source is retained
+when present; appended sources are stored as flattened mesh snapshots. Frame and
+variant re-evaluation is disabled for assembled scenes to avoid replacing the
+combined mesh with a single source stage.
+
+### Position models with viewport gizmos
+
+Imported and appended models appear in **Scene Collection** with their material
+slots. Appended projects retain their individual model groups. Select a model there, click its mesh, or click its square
+pivot marker to show its bounding box and move gizmo. Drag the red X, green Y or
+blue Z arrow to translate on a world axis; drag the center square to move parallel
+to the view. Drag elsewhere to orbit normally. Escape cancels the active move.
+
+The selected model has numeric **Model position** controls, a rename field and
+**Reset position** in the left panel. Geometry, positions and group membership
+save with the project. Moving a model leaves other models, lights, UVs, normals
+and texture bindings intact, and preserves the camera framing until **F** is
+pressed. Moved geometry is used by navigation preview, path tracing and export.
+
+Projects saved before model grouping was introduced have no reliable per-append
+boundaries: their existing combined mesh opens as one movable group. Reimport and
+append those pieces again to give them independent gizmos. New appends retain
+separate groups automatically.
+
+### Rotate and scale models
+
+Select a model, then choose **Move**, **Rotate** or **Scale** in Scene Collection.
+Shortcuts are **W / E / R** while a model is selected and no text field is active.
+Rotate uses colored axis rings; the center handle provides free rotation. Scale
+uses local X/Y/Z handles, with uniform scaling on the center handle. Scaling is
+positive and supports independent axis values from 0.0001 to 10000.
+
+Each mode exposes its numeric controls and a reset button. Rotation values are
+Euler XYZ angles in degrees. Rotation and scaling act around the model pivot;
+position stays unchanged. Escape restores the entire transform from the start of
+the drag. Positions, rotations and scales persist with the project. Non-uniform
+scale updates normals with the inverse-transpose transform; UVs and material
+bindings are retained. Transformed geometry is used by preview and export.

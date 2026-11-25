@@ -1,0 +1,102 @@
+"""Convert Painter's triangulated OBJ and explicit texture manifest to USD."""
+import json
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+
+
+def progress(directory, message):
+    temporary = directory / 'PainterProgress.next'
+    temporary.write_text(json.dumps({'message': message}))
+    temporary.replace(directory / 'PainterProgress.json')
+
+
+def read_obj(path):
+    points, uvs, normals, groups = [], [], [], {}
+    material = ''
+    with path.open() as source:
+        for line in source:
+            parts = line.strip().split()
+            if not parts or parts[0].startswith('#'):
+                continue
+            kind, values = parts[0], parts[1:]
+            if kind == 'v':
+                points.append(tuple(map(float, values[:3])))
+            elif kind == 'vt':
+                uvs.append(tuple(map(float, values[:2])))
+            elif kind == 'vn':
+                normals.append(tuple(map(float, values[:3])))
+            elif kind == 'usemtl':
+                material = ' '.join(values)
+            elif kind == 'f':
+                if len(values) != 3:
+                    raise ValueError('Painter mesh must be triangulated')
+                face = []
+                for vertex in values:
+                    indices = vertex.split('/')
+                    corner = []
+                    for index, array in zip(range(3), (points, uvs, normals)):
+                        raw = int(indices[index]) if index < len(indices) and indices[index] else None
+                        resolved = (raw - 1 if raw > 0 else len(array) + raw) if raw else None
+                        if resolved is not None and not 0 <= resolved < len(array):
+                            raise ValueError('OBJ index outside mesh array')
+                        corner.append(resolved)
+                    if corner[0] is None:
+                        raise ValueError('OBJ face is missing a position')
+                    face.append(corner)
+                groups.setdefault(material, []).append(face)
+    if not groups:
+        raise ValueError('Painter exported no triangles')
+    return points, uvs, normals, groups
+
+
+def convert(directory, output):
+    progress(directory, 'Reading exported Painter mesh…')
+    manifest = json.loads((directory / 'Painter.json').read_text())
+    points, uvs, normals, groups = read_obj(directory / 'Painter.obj')
+    stage = Usd.Stage.CreateNew(str(output))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.)
+    root = UsdGeom.Xform.Define(stage, '/Painter')
+    stage.SetDefaultPrim(root.GetPrim())
+    for index, (name, faces) in enumerate(groups.items()):
+        progress(directory, f'Converting Painter material {index + 1}/{len(groups)}: {name}…')
+        if name not in manifest:
+            raise ValueError(f'No Painter Texture Set matches mesh material {name!r}')
+        base = f'/Painter/Mesh{index}'
+        mesh = UsdGeom.Mesh.Define(stage, base)
+        mesh.GetPrim().SetDisplayName(name)
+        mesh.CreateFaceVertexCountsAttr([3] * len(faces))
+        corners = [corner for face in faces for corner in face]
+        vertex_ids = dict.fromkeys(c[0] for c in corners)
+        remap = {original: local for local, original in enumerate(vertex_ids)}
+        mesh.CreatePointsAttr([points[original] for original in vertex_ids])
+        mesh.CreateFaceVertexIndicesAttr([remap[c[0]] for c in corners])
+        mesh.CreateSubdivisionSchemeAttr('none')
+        if all(c[1] is not None for c in corners):
+            st = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray, 'faceVarying')
+            st.Set([uvs[c[1]] for c in corners])
+        else:
+            raise ValueError(f'Painter mesh material {name!r} has missing UVs')
+        if all(c[2] is not None for c in corners):
+            mesh.CreateNormalsAttr([normals[c[2]] for c in corners])
+            mesh.SetNormalsInterpolation('faceVarying')
+        material = UsdShade.Material.Define(stage, base + '/Material')
+        shader = UsdShade.Shader.Define(stage, base + '/Material/Surface')
+        shader.CreateIdAttr('UsdPreviewSurface')
+        material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')
+        reader = UsdShade.Shader.Define(stage, base + '/Material/UV')
+        reader.CreateIdAttr('UsdPrimvarReader_float2')
+        reader.CreateInput('varname', Sdf.ValueTypeNames.Token).Set('st')
+        for key, filename in manifest[name].items():
+            color = key in ('diffuseColor', 'emissiveColor')
+            vector = color or key == 'normal'
+            texture = UsdShade.Shader.Define(stage, base + '/Material/' + key)
+            texture.CreateIdAttr('UsdUVTexture')
+            texture.CreateInput('file', Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(filename))
+            texture.CreateInput('sourceColorSpace', Sdf.ValueTypeNames.Token).Set('sRGB' if color else 'raw')
+            texture.CreateInput('st', Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), 'result')
+            if key == 'normal':
+                texture.CreateInput('scale', Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(2, 2, 2, 1))
+                texture.CreateInput('bias', Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(-1, -1, -1, 0))
+            shader.CreateInput(key, Sdf.ValueTypeNames.Float3 if vector else Sdf.ValueTypeNames.Float).ConnectToSource(texture.ConnectableAPI(), 'rgb' if vector else 'r')
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+    stage.GetRootLayer().Save()

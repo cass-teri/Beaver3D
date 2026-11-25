@@ -1,0 +1,92 @@
+# Beaver3D
+
+Beaver3D is an open-source desktop studio renderer for preparing, lighting, and rendering 3D assets. Built in Rust with egui and wgpu, it combines interactive navigation with progressive CPU and GPU path tracing.
+
+**Status:** early development. Features, rendering results, and project formats may change. macOS, Windows, and Linux are targeted; the [CI workflow](.github/workflows/rust.yml) covers all three. GPU compatibility and visual results require testing on real hardware.
+
+## Rendering comparison
+
+<table>
+  <tr>
+    <th width="50%">Arnold reference (goal)</th>
+    <th width="50%">Beaver3D (best so far)</th>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/openpbr-goal.jpg" width="480" height="270" alt="OpenPBR Shader Playground rendered in Arnold: the reference goal"></td>
+    <td width="50%"><img src="docs/images/beaver3d-best.png" width="480" height="270" alt="Beaver3D's best comparison render, displayed with ACES 1.0 at +1 EV"></td>
+  </tr>
+</table>
+
+The best Beaver3D result so far, displayed with ACES 1.0 at +1 EV, beside the Arnold goal. Material and lighting differences remain visible. See the [Playground preset](rust/presets/README.md) for settings and scope.
+
+Scene and reference artwork by Nikie Monteleone, from the [OpenPBR Shader Playground](https://github.com/DigitalProductionExampleLibrary/OpenPBRShaderPlayground). OpenPBR Shader Playground Copyright 2024 Adobe. All rights reserved. Images are shown for renderer comparison under the [ASWF Digital Assets License v1.1](docs/images/OpenPBR-Shader-Playground-LICENSE.md).
+
+## Features
+
+- USD and OBJ import, with optional Blender and Substance 3D Painter bridges.
+- OpenPBR materials, HDR environment lighting, editable studio lights, and scene cameras.
+- Progressive CPU/GPU path tracing, denoising, render regions, and renderer presets.
+- PNG and OpenEXR output, rendering passes, and a Painted Cinema look.
+- Portable `.beaver` projects and a dockable desktop workspace.
+
+See the [application guide](rust/README.md) for feature details and limitations, the [roadmap](GOAL.md) for planned work, and the [changelog](CHANGELOG.md) for release notes.
+
+## Build from source
+
+Install stable Rust **1.88 or newer**, a C++17 compiler, and Python 3. Network access is needed to download dependencies and set up optional runtimes.
+
+```sh
+git clone https://github.com/cass-teri/Beaver3D.git
+cd Beaver3D
+```
+
+Platform prerequisites:
+
+| Platform | Requirements |
+| --- | --- |
+| Windows | Visual Studio Build Tools with Desktop development with C++, the Windows SDK, and the Rust MSVC toolchain. Run `python rust/tools/setup_dxc_runtime.py` before building to provision the pinned DirectX shader runtime. |
+| macOS | Xcode Command Line Tools (`xcode-select --install`). The app packaging script also uses Swift and Apple's signing tools. Its legacy project converter targets macOS 14 or newer. |
+| Linux | A C++ toolchain, graphical desktop, graphics drivers, X11/Wayland development libraries, and an XDG desktop portal for file dialogs. |
+
+On Debian/Ubuntu, install the native build packages:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev
+```
+
+Run the desktop application from the repository root:
+
+```sh
+cargo run --release --locked --manifest-path rust/Cargo.toml
+```
+
+For USD import, provision the project-local OpenUSD/OpenColorIO runtime first:
+
+```sh
+python rust/tools/setup_usd_runtime.py
+```
+
+Use `python3` if that is your Python command. See [USD setup](rust/README.md#direct-usd-import-06) for an alternative Python installation. Blender and Substance 3D Painter integrations require those applications to be installed separately.
+
+To build and package the macOS app, run from the repository root:
+
+```sh
+sh rust/build-macos.sh
+```
+
+The app is written to `dist/Beaver3D.app`. Local builds use ad-hoc signing; public macOS binaries need an appropriate signing and notarization process. Windows builds need the staged DXC DLLs and their license directory beside the executable. Windows and Linux standalone installers are not supplied yet.
+
+## Getting started
+
+Open a scene through **Import scene**, or drop a supported file into the app. Left-drag to orbit, middle/right-drag to pan, scroll to dolly, and press **F** to frame the scene. Use the Materials, Lighting, and Output panels to prepare a render. Save a portable project with **Cmd/Ctrl-S**.
+
+The [Studio Robot fixture](TestAssets/StudioRobot/README.md) provides a small scene for trying import and material rendering. The OpenPBR Playground settings in [presets](rust/presets/README.md) require the external Playground scene. This repository includes the credited comparison images above; the Playground scene files must be obtained separately.
+
+## Contributing and support
+
+Bug reports and focused pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and rendering bug reports. Use [GitHub Issues](https://github.com/cass-teri/Beaver3D/issues) for ordinary bugs and feature requests, and follow [SECURITY.md](SECURITY.md) for security reports.
+
+## License and credits
+
+Beaver3D's original code and project-owned assets are licensed under the [MIT License](LICENSE), copyright 2026 Cassandra Thompson. Third-party code, data, and artwork retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), including the OpenPBR, GLM, Tabler Icons, OpenColorIO, and CIE attributions.

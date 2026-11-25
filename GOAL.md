@@ -1,0 +1,259 @@
+# Renderer roadmap
+
+## Open-source release
+
+- [x] Prepare the source repository for GitHub.
+  - [x] Add the MIT License under Cassandra Thompson and public package metadata.
+  - [x] Add build/setup documentation, contribution guidance, security reporting, a changelog, and issue/pull request templates.
+  - [x] Retain upstream licenses and add OpenColorIO and CIE data attribution; include bundled-asset notices in macOS packaging.
+  - [x] Exclude local tools, working reference images, downloaded runtimes, build products, and the private history backup.
+  - [x] Add equally sized Arnold goal / Beaver3D comparison images to the README with credits, the asset license, and display settings.
+  - [x] Replace the ten panel icons with MIT-licensed Tabler outline icons, remove the previous icon assets/generator, and update bundled notices.
+  - [x] Replace local paths in the Studio Robot fixture and reference-image metadata with relative paths, and prevent them from returning during fixture generation.
+  - [x] Initialize fresh `main` history and configure `https://github.com/cass-teri/Beaver3D.git` as origin.
+- [ ] Validate and publish the initial public release.
+  - [ ] Run platform builds, checks, and representative import/render/export verification. Release preparation did not run these, at the maintainer's request.
+  - [ ] Review the initial source snapshot and push it to GitHub.
+  - [ ] Enable private vulnerability reporting and review GitHub branch/Actions settings.
+  - [ ] Complete dependency license inventories, platform packaging, signing, and extracted-package checks before publishing binaries.
+  - [ ] Tag the reviewed version and publish release notes describing supported platforms and known limitations.
+
+See [the release guide](docs/RELEASING.md) for the publication and packaging steps.
+
+## Renderer scope
+
+Use OctaneRender Standalone's render-target controls as the comparison baseline.
+Beaver3D already has raster preview, CPU/GPU path tracing, a shared bounce
+limit, CPU glass caustics, denoising, two display curves, and transparent
+backgrounds. The items below describe missing capabilities or extensions to
+those controls.
+
+## Kernels and light transport
+
+- [x] Add a direct-lighting kernel.
+  - [x] Select None, Ambient Occlusion, or Diffuse GI for CPU viewport refinement and final rendering.
+  - [x] Set AO distance in scene units.
+  - [x] Select an embedded AO ambient texture or use the scene environment.
+- [x] Add a PMC kernel.
+  - [x] Use primary-sample mutations for CPU viewport refinement and final rendering.
+  - [x] Control the mutation budget with exploration strength.
+  - [x] Adjust direct-light importance to prioritize indirect illumination.
+  - [x] Limit consecutive rejected mutations.
+- [x] Extend glass caustics.
+  - [x] Trace and gather photons on the GPU with a CPU fallback.
+  - [x] Guide photon launch directions toward participating glass with adjustable strength.
+  - [x] Set per-material participation for photon transport and gathering.
+  - [x] Control photon count, photon depth, gathering radius, and gathering thickness.
+- [x] Add an info-channel kernel for CPU viewport refinement and final rendering.
+  - [x] Show smooth normals, UV coordinates, and depth with a scene-unit range.
+  - [x] Show motion vectors relative to a captured camera and scene state, including model edits and USD frames with corresponding triangles.
+  - [x] Show object and material IDs.
+  - [x] Show relative luminance sampling error.
+- [x] Expose separate diffuse, glossy, and transmission depth limits and controls for path termination, GI/firefly clamping, ray epsilon, reconstruction filtering, alpha shadows, and nested dielectric priorities.
+  - [x] Limit diffuse, glossy, and transmission continuations independently.
+  - [x] Adjust Russian roulette path termination.
+  - [x] Clamp indirect and total sample radiance.
+  - [x] Adjust the ray origin offset in normalized scene units.
+  - [x] Adjust box reconstruction filter width in pixels.
+  - [x] Enable partial-opacity and transmissive alpha shadows.
+  - [x] Set per-material nested dielectric priorities with CPU tracing and CPU photons.
+- [x] Add irradiance and clay overrides, toon shadow ambient control, light linking and masks, and a neural radiance cache.
+  - [x] Add an irradiance override for CPU viewport refinement and final rendering.
+  - [x] Add a clay override for CPU viewport refinement and final rendering.
+  - [x] Adjust toon shadow ambient lighting in raster, CPU, and GPU rendering.
+  - [x] Add light linking and masks.
+  - [x] Add an opt-in CPU neural radiance cache for viewport refinement and final rendering.
+- [x] Separate environment visibility for camera rays, reflections, and compositing alpha.
+  - [x] Control camera visibility in raster preview and CPU/GPU path tracing.
+  - [x] Control environment reflections independently of diffuse lighting.
+  - [x] Export scene coverage as PNG alpha while retaining visible environment RGB.
+- [x] Add participating media and volume integration controls.
+  - [x] Support absorption and anisotropic scattering in thick transmissive materials.
+  - [x] Control the atmospheric integration distance and step size on CPU and GPU.
+  - [x] Control light samples per atmospheric integration step on CPU and GPU.
+- [x] Add spectral light transport and a selectable white-light spectrum.
+  - [x] Trace sampled wavelengths in CPU viewport refinement and final rendering, including dispersion and thin-film interference.
+  - [x] Select D65 or flat white light, with RGB transport as the default for existing scenes.
+
+References [Render kernels](https://docs.otoy.com/standaloneSE/RenderKernelTypes.html), [Direct Lighting](https://docs.otoy.com/standaloneSE/DirectLightingKernel.html), [Path Tracing](https://docs.otoy.com/standaloneSE/PathTracingKernel.html), [PMC](https://docs.otoy.com/standaloneSE/PMCKernel.html), [Photon Tracing](https://docs.otoy.com/StandaloneH_STA/StandaloneSTA/PhotonTracingKernel.htm), [Info Channels](https://docs.otoy.com/standaloneSE/InfoChannelKernel.html).
+
+## Sampling, geometry, and devices
+
+- [x] Add adaptive sampling.
+  - [x] Stop converged pixel groups in CPU viewport refinement and final rendering.
+  - [x] Expose noise threshold, minimum samples, pixel grouping, and expected exposure.
+  - [x] Raise the preview and final sample ceilings to 65,536.
+- [x] Expose coherent sampling, static noise for animation, parallel samples, work chunk size, and tile flush frequency.
+  - [x] Control the ratio of spatially coherent samples in CPU and GPU tracing.
+  - [x] Keep noise static or vary the random sequence with the evaluated USD frame.
+  - [x] Trace multiple samples per pixel concurrently on the GPU.
+  - [x] Set GPU tile dimensions and CPU work chunk size.
+  - [x] Set the sample interval for progressive tile updates.
+- [x] Add per-device selection and multi-GPU scheduling, VRAM budgets and out-of-core geometry/textures, adaptive LOD bias, and renderer-wide subdivision limits.
+  - [x] Select a GPU for viewport refinement and final rendering.
+  - [x] Schedule work across multiple GPUs.
+  - [x] Set a per-device GPU tracing buffer budget.
+  - [x] Support out-of-core GPU triangle and texture paging with CPU fallback.
+  - [x] Add adaptive LOD bias for USD subdivision.
+  - [x] Set a renderer-wide subdivision limit for USD evaluation.
+- [x] Add distributed rendering with per-node scheduling, tile caching, and network traffic controls.
+  - [x] Schedule final-render tiles across configured SSH workers and recover unfinished tiles on the coordinator.
+  - [x] Cache completed tiles by renderer build and render snapshot.
+  - [x] Control tile size, per-node bandwidth, snapshot size, and worker timeouts.
+- [x] Add render regions, per-target renderer presets, and separate preview and final kernel overrides.
+  - [x] Select a pixel region for final rendering and export with the full-frame camera framing.
+  - [x] Save and recall named renderer presets separately for viewport refinement and final rendering.
+  - [x] Override the shared kernel independently for each target.
+- [x] Reduce path-tracing time and preserve fine detail during denoising.
+  - [x] Use stackless BVH traversal on CPU and GPU and reuse the prepared geometry for GPU render guides.
+  - [x] Use measured luminance and chroma variance to filter the beauty pass while retaining stable detail.
+  - [x] Reduce residual shadow color speckle across shading-normal changes while preserving luminance.
+
+References [Adaptive Sampling](https://docs.otoy.com/standaloneSE/AdaptiveSampling.html), [Path Tracing](https://docs.otoy.com/standaloneSE/PathTracingKernel.html), [Live Viewer Settings](https://docs.otoy.com/cinema4d/LiveViewerSettings.html).
+
+## Imager and compositing
+
+- [x] Extend the display transform.
+  - [x] ACES/OCIO
+  - [x] Camera response curves (sRGB, Gamma 2.2, Gamma 1.8)
+  - [x] LUTs
+  - [x] White balance
+  - [x] Gamma
+  - [x] Saturation
+  - [x] Highlight compression
+  - [x] Vignette
+  - [x] Dithering
+- [x] Extend denoising with start and interval controls, volume and per-pass denoising, and an AI upsampler.
+  - [x] Control the starting sample and update interval on CPU and GPU.
+  - [x] Denoise atmospheric scattering and transmitted light.
+  - [x] Denoise individual Painted Cinema passes for preview, PNG, and OpenEXR.
+  - [x] Reconstruct final renders at 2× resolution with trained filters.
+- [x] Add post-processing controls for bloom, glare, and lens effects.
+  - [x] Apply bloom, glare, and chromatic aberration to linear path-traced radiance.
+- [x] Add render layers, shadow and reflection passes, lighting and material AOVs, Cryptomatte, and in-app AOV compositing.
+  - [x] Render individual models or USD meshes with transparent coverage and scene occlusion.
+  - [x] Isolate direct shadow loss and glossy reflection.
+  - [x] Isolate and composite Painted Cinema lighting and material AOVs in linear light.
+  - [x] Export ranked object and material Cryptomatte channels with manifests.
+- [x] Add deep-image rendering with per-pixel depth sample limits and merge tolerance, plus multilayer and deep OpenEXR export.
+  - [x] Capture visible point depths with configurable per-pixel sample caps and scene-unit merge tolerance.
+  - [x] Export multipart floating-point EXR and deep scanline EXR.
+- [x] Add motion blur and shutter timing, panoramic and stereo cameras, and extra lens controls.
+  - [x] Interpolate camera, model, and matching USD geometry over adjustable shutter intervals.
+  - [x] Render equirectangular panoramas and side-by-side stereo with separation and convergence controls.
+  - [x] Shape depth-of-field highlights with aperture blades and aspect ratio.
+
+References [Camera Imager](https://docs.otoy.com/cinema4d/CameraImager.html), [Post-Processing](https://docs.otoy.com/standaloneSE/Post-Processing.html), [Render AOVs](https://docs.otoy.com/standaloneSE/RenderAOVs.html), [Denoised AOVs](https://docs.otoy.com/standaloneSE/DenoisedAOVs.html), [Deep image settings](https://docs.otoy.com/standaloneSE/PathTracingKernel.html).
+
+## Painted Cinema renderer
+
+- [x] Add a painterly rendering workflow inspired by Arcane.
+  - [x] Add a selectable look with soft shading, shadow and highlight tints, UV-anchored pigment, and a geometry-aware finish in raster preview and CPU/GPU rendering.
+  - [x] Add per-material controls for paint response and weights for specular and rim accents.
+  - [x] Add texture masks for specular and rim accents.
+  - [x] Expose separate lighting and material passes and composite them in linear light.
+    - [x] Isolate key, fill, rim, ambient, mesh-light diffuse, specular, emission, other transport, and material base color.
+    - [x] Mix lighting contributions before the display transform in raster preview and CPU/GPU path tracing.
+    - [x] Export the selected pass or composite as a linear floating-point OpenEXR image.
+  - [x] Add camera-projected matte paintings and depth-aware 2D effects layers.
+    - [x] Embed camera-aligned matte painting and effects cards with editable world transforms and opacity.
+    - [x] Resolve soft alpha and scene occlusion in raster preview and CPU/GPU path tracing.
+    - [x] Preserve image layers in saved projects and retain their transforms when re-evaluating USD.
+  - [x] Verify that the original Studio Robot USD scene responds to camera and lighting changes in the raster viewport.
+  - [x] Validate adjacent raster frames and deterministic revisits across a Studio Robot camera orbit, moving lights, and an animated USD mesh.
+
+## Renderer image quality
+
+- [x] Apply sampling and ambient occlusion techniques from Blender's renderers.
+  - [x] Use a per-pixel shifted Sobol sequence for progressive camera coverage on CPU and GPU. Share the CPU sample positions with deep output and Cryptomatte.
+  - [x] Estimate short-range ambient occlusion from the navigation depth buffer and apply it to OpenPBR's ambient diffuse lighting before display mapping.
+  - [x] Verify low-sample edge coverage, CPU/Metal silhouette agreement, and contact shading on close surfaces.
+
+References [Cycles sampling patterns](https://developer.blender.org/docs/features/cycles/sampling_patterns/), [Eevee ambient occlusion](https://docs.blender.org/manual/en/5.0/render/eevee/render_settings/raytracing.html).
+
+## OpenPBR 1.1.2 correction
+
+- [ ] Correct the OpenPBR material implementation and playground import.
+  - [x] Pin and use the full reference BSDF on CPU and GPU, including the energy tables and interior-volume derivation.
+  - [x] Remove implicit haze, glass softening, and the playground-specific bottle override.
+  - [x] Preserve RGB maps, declared MaterialX color spaces, and centimeter-based material lengths.
+  - [x] Resolve the playground's normal-map, height-to-normal, and four-corner ramp graphs.
+  - [x] Pass independent material-energy checks, texture-decoding checks, USD importer tests, and static GPU shader/layout validation.
+  - [x] Compile both native GPU pipelines on DirectX 12 with DXC without dispatching or rendering.
+  - [x] Complete the user-approved Windows switch to DX12/DXC, package the pinned runtime and licenses, and verify both pipelines with packaged DLLs and no SDK/backend environment overrides. Vulkan remains unverified; its compile-only check was stopped at roughly 20 GB.
+  - [x] Build a separate release executable without replacing the user's running app.
+  - [x] Provide a portable final-quality Playground settings preset with an embedded ACES 1.0 SDR display transform, preserving the current camera, authored lighting, environment placement, and materials. Verify preset loading without rendering and build the updated app.
+  - [x] Fix the transport gaps found with a CPU render of the public Playground scene, in both the CPU and GPU tracers.
+    - [x] Clamp authored colours, weights and roughnesses to OpenPBR ranges (Playground paper and foam author subsurface colours up to 4).
+    - [x] Sample media with Adobe's spectral MIS distance helpers, sample lights from scattering events, and keep media events out of the surface bounce budget.
+    - [x] Add the reference translucent shadows with complementary path weights, and stop USD lights from shadowing other lights.
+    - [x] Choose emitters by spatial cluster and distance instead of global power alone.
+    - [x] Disable reference BSDF assertions in the CPU build after one aborted a Playground render.
+    - [x] Enable translucent shadows and disable photon caustics in the Playground preset; add an ignored CPU reference-render test for USD snapshots.
+  - [x] Fix the gaps found by comparing the Beaver render with Arnold's title image.
+    - [x] Apply USD opinions authored over referenced MaterialX nodes: 120 inputs across 24 Playground materials, including stars at 0.5 nits, bulbs at 10 nits, and the thin-walled bottle, figurine and pacifier.
+    - [x] Smooth face-varying UVs during subdivision according to `faceVaryingLinearInterpolation`, removing texture-padding streaks on chair slat ends and post tops.
+    - [x] Keep UDIM and baked normal-map detail: 8-bit texture storage up to 16384 pixels, a UDIM texture resolution setting (default 2048 per tile, previously 1024), graph bakes at source resolution, and a 2 GiB resident GPU texture budget.
+    - [x] Add a Playground camera layer with the title render's depth of field (f/2 at 169 cm).
+  - [ ] Confirm visual parity using the supplied reference and Beaver images after the user tests the corrected build on the GPU.
+
+## Renderer performance
+
+The [geometry benchmark](rust/benchmarks/README.md) is the reference for CPU
+navigation on the untextured torus at 800×600. The GPU and feature-specific
+opportunities below come from code inspection. Measure them before estimating
+speedups, and compare fixed-seed output for work that preserves the estimator.
+
+### Measurement and viewport responsiveness
+
+- [ ] Add repeatable end-to-end renderer benchmarks. The [current harness](rust/src/benchmark.rs#L110) times five raster views, CPU scene preparation, and one CPU sample.
+  - [ ] Keep the torus size sweep and add a Studio Robot orbit, a textured HDR scene, and an emissive or glass scene. Record release build, device, resolution, seeds, samples, bounces, and enabled effects.
+  - [ ] Record median and 95th-percentile navigation frame times, cold and warm time to first traced image, steady-state samples per second, and final render time. Break down preparation, upload, dispatch, readback, reconstruction, and encoding. Record peak memory and transferred bytes alongside timings.
+- [ ] Move interactive navigation rasterization to wgpu. The [editor](rust/src/main.rs#L1016) rasterizes on the UI thread and uploads a full image each time the view is dirty.
+  - [ ] Keep mesh and material buffers resident, update camera and light uniforms during interaction, and draw into a viewport texture with GPU depth testing. Keep the CPU raster path for fallback and headless rendering.
+  - [ ] Compare input-to-frame latency over the torus sweep and the Studio Robot orbit. Verify textured cutouts, plates, wireframe, orthographic framing, HDR backgrounds, and Painted Cinema views.
+- [ ] Reuse prepared scene data across preview restarts, final renders, and devices. The [render request copies the scene](rust/src/render_controls.rs#L924), and each [GPU worker](rust/src/gpu/mod.rs#L873) builds and packs it again. [CPU scene preparation](rust/src/render_job.rs#L323) also rebuilds geometry per job.
+  - [ ] Share immutable geometry and decoded assets between jobs. Cache the BVH and packed host data by scene revision, with budgeted resident buffers per device. Separate geometry, material, light, environment, and device invalidation so an orbit or exposure edit can reuse scene buffers.
+  - [ ] Measure warm restart latency and upload bytes. Verify invalidation on USD frame changes, model and material edits, light visibility changes, and device or budget changes. Keep mutable film and job state independent across overlapping requests.
+
+### Path tracing throughput
+
+- [ ] Keep the GPU queued between resident-scene batches. [Scene upload](rust/src/gpu/mod.rs#L1100) waits after every image, and [tracing](rust/src/gpu/mod.rs#L1176) submits and waits for every sample batch, even between image updates.
+  - [ ] Batch uploads and allow a bounded number of sample dispatches in flight with distinct parameter ranges. Synchronize at publication and completion boundaries, with bounded cancellation latency and recoverable CPU fallback.
+  - [ ] Measure submissions, host wait time, throughput, and time to first image. Verify progress, partial batches, and explicit flush intervals across sample-lane counts.
+- [ ] Resolve progressive GPU images before readback. [The CPU reads every sample lane and sums them](rust/src/gpu/mod.rs#L1405), then the [publisher clones full preview images per tile](rust/src/gpu/mod.rs#L1367).
+  - [ ] Reduce lanes on the device into one film plane with coverage and required moments. Overlap staged readback with subsequent work where possible, and publish dirty tiles or coalesced updates for the viewport.
+  - [ ] Measure readback bytes and preview copy time for one lane and multiple lanes. Compare raw and denoised previews, linear export, alpha, and final partial batches within floating-point tolerance.
+- [ ] Use early-exit traversal for binary visibility rays. [CPU visibility](rust/src/pathtrace/mod.rs#L772) and [WGSL visibility](rust/src/gpu/trace.wgsl#L305) ask for a closest hit even when they only need to know if anything blocks the ray.
+  - [ ] Start with deterministic opacity for studio, environment, and ground visibility. Preserve target-triangle checks for mesh-light samples and the random stream for stochastic alpha shadows.
+  - [ ] Compare node and triangle tests per shadow ray on opaque, cutout, and glass scenes. Verify light visibility and energy with the existing blocker and native GPU fixtures.
+- [ ] Improve BVH build and traversal efficiency. The [builder](rust/src/pathtrace/bvh.rs#L83) rescans triangle bounds and recomputes centroids through recursive median splits. [Leaves](rust/src/pathtrace/bvh.rs#L149) fetch authored triangles on CPU, while the [GPU intersection loop](rust/src/gpu/trace.wgsl#L125) addresses the same 144-byte record used for shading.
+  - [ ] Benchmark precomputed bounds and centroids, then compare a binned surface-area heuristic against the median split. Test a compact intersection layout with precomputed edges and deferred shading attributes. Evaluate refitting for topology-stable animation with a rebuild when traversal quality drops.
+  - [ ] Record build time, bytes per triangle, nodes and triangles tested per ray, and total render time. Retain parallel-ray and brute-force hit tests, stable triangle identities, and paged/resident agreement.
+- [ ] Move material decoding and unused shading work out of the hot loops. [CPU surface evaluation](rust/src/pathtrace/mod.rs#L473) still reads authored JSON and string-keyed maps on hits, [CPU rasterization](rust/src/viewport.rs#L620) does material lookup during triangle and fragment work, and the [GPU surface evaluator](rust/src/gpu/trace.wgsl#L200) evaluates fields for inactive lobes.
+  - [ ] Prepare typed values and texture slots per material, reuse repeated samples, and defer UV interpolation when no active input requires it. Skip disabled coat, fuzz, emission, and transmission work when their weights make the result invariant. Use a lighter material evaluation for guides that only need normals, albedo, depth, roughness, and classification.
+  - [ ] Measure untextured and textured scenes, including the CPU fallback. Check UV1, normal mapping, animated material edits, layered materials, and denoiser guide parity.
+- [ ] Evaluate native texture filtering for resident GPU scenes. The [WGSL sampler](rust/src/gpu/trace.wgsl#L80) performs four storage reads, half-float expansion, coordinate wrapping, and interpolation per bilinear sample.
+  - [ ] Prototype filterable resident textures with the packed-buffer sampler retained for paging and downlevel devices. Compare textured render throughput and memory use at the same source resolution. Check repeat and clamp behavior, HDR seams, channel selection, and premultiplied texture handling.
+- [ ] Reuse CPU render workers and balance uneven sample work. [Each CPU sample pass](rust/src/pathtrace/mod.rs#L2163) spawns a fresh worker set. The automatic chunk size gives each worker roughly one large contiguous span.
+  - [ ] Compare a persistent worker pool with smaller dynamically assigned chunks, and skip work chunks that contain only converged groups. Reuse workers for guide and reconstruction passes where measurements show thread setup overhead.
+  - [ ] Measure per-pass overhead on small previews and worker imbalance on frames with mixed glass, geometry, and background. Keep per-pixel sampling deterministic and cancellation responsive.
+- [ ] Add device-side adaptive sampling for GPU-compatible scenes. [Adaptive requests currently bypass GPU tracing](rust/src/render_job.rs#L752), and [CPU convergence](rust/src/pathtrace/adaptive.rs#L54) tracks luminance and coverage across pixel groups.
+  - [ ] Test group convergence on the device and skip stopped groups without per-sample host readback. Preserve minimum samples, exposure and coverage thresholds, full-frame group alignment, and per-pixel sample counts for normalization and denoising.
+  - [ ] Measure time to matched image error against fixed-sample GPU and adaptive CPU renders. Check transparent silhouettes, dark pixels, region edges, and noisy transmissive detail.
+
+### Large scenes, reconstruction, and export
+
+- [ ] Trace shared tile borders once. [GPU tracing](rust/src/gpu/mod.rs#L1166) samples each expanded tile independently, repeating every sample in overlapping denoise, style, and lens-effect borders.
+  - [ ] Decouple trace tiles from reconstruction tiles for resident scenes. Reuse adjacent film and guide pixels in a bounded cache, or choose larger trace tiles when the memory budget permits. Compare traced pixels per output pixel and render time with small chunks and combined effects. Verify seam-free full-frame and region output.
+- [ ] Reduce GPU page fault traffic and reuse resident pages across tiles. [Paging](rust/src/gpu/paging.rs#L81) clears the table per tile and uploads the full table on a miss. [The fault readback](rust/src/gpu/mod.rs#L1229) transfers one 48-byte film record per pixel for a single page ID.
+  - [ ] Return compact page requests, update changed table ranges, and carry hot pages into neighboring tiles. Pin pages needed by the current replay and preserve budget accounting and fallback when a working set does not fit.
+  - [ ] Measure retries, fault bytes, uploaded pages, and total time in the constrained-memory path. Verify that paged geometry and textures match resident rendering for the same sample sequence.
+- [ ] Keep small render regions small through accumulation and export. [The CPU job](rust/src/render_job.rs#L838) allocates a full-frame film and [visits its full pixel grid per pass](rust/src/pathtrace/mod.rs#L2193), while the [GPU output](rust/src/gpu/mod.rs#L775) still allocates a full-frame display image.
+  - [ ] Allocate film, adaptive stats, and auxiliary output for the region and needed borders. Retain full-frame coordinates for camera rays, RNG seeds, adaptive groups, and display effects.
+  - [ ] Compare peak memory and elapsed time for small crops of 4K frames. Match the equivalent full-frame crop for alpha, diagnostics, denoising, and linear output.
+- [ ] Reuse path samples across multilayer Painted Cinema exports. [The export loop](rust/src/render_job.rs#L532) runs 12 complete renders for the composite and individual passes, then [Cryptomatte](rust/src/pathtrace/cryptomatte.rs#L65) prepares its own scene and traces camera rays.
+  - [ ] Accumulate compatible AOVs from one transport evaluation per sample and share prepared scene data with passes that still need a specialized evaluation. Reuse matte hit data only where camera sampling and coverage semantics match. Bound the working set with tiled pass buffers.
+  - [ ] Compare rays traced, preparation count, export time, and peak memory. Validate each linear layer, the separately denoised composite, and Cryptomatte IDs and coverage against the current export.
+- [ ] Keep photon-map construction on the GPU when caustics are enabled. [The GPU photon pass](rust/src/gpu/mod.rs#L1123) waits and reads back each photon batch, after which the CPU compacts and sorts the records and uploads the photon map again.
+  - [ ] Benchmark device-side compaction and spatial binning against the current photon map build. Preserve the gathering radius, thickness, and material participation. Compare map-build time, transfer bytes, and gathered energy on the existing glass caustics fixture.

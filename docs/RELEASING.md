@@ -1,0 +1,73 @@
+# Releasing Beaver3D
+
+The public source repository is [cass-teri/Beaver3D](https://github.com/cass-teri/Beaver3D). Release preparation is separate from running checks and publishing. No public release or binary validation is implied by the presence of this guide.
+
+## First public source snapshot
+
+The repository is intended to start on `main` with fresh history. Keep the previous Git metadata in the ignored `.local-backup/` directory locally; never upload that directory. The public snapshot includes the current source changes, fixtures, presets, public documentation, and the credited README comparison in `docs/images/` with its asset license. Local IDE settings, the working `Goal/` reference images, `Claude outputs/`, build products, and downloaded runtimes are excluded.
+
+Before the first push:
+
+- Review the initial snapshot and confirm all intended source files are included.
+- Confirm MIT licensing under Cassandra Thompson and retain every third-party notice.
+- Inspect included files for credentials, private paths, personal data, and assets without redistribution rights. Pattern searches alone do not establish that a snapshot is free of sensitive data.
+- Run the platform build and relevant checks in [CONTRIBUTING.md](../CONTRIBUTING.md). Record failures and unverified platforms. This preparation was performed without running builds, tests, or the application, at the maintainer's request.
+- Confirm the GitHub destination contains no history that needs to be retained. Do not force-push to replace an existing repository.
+
+The configured remote should be:
+
+```sh
+git remote -v
+# origin https://github.com/cass-teri/Beaver3D.git
+```
+
+After review and validation, publish the initial commit:
+
+```sh
+git push -u origin main
+```
+
+If GitHub already has an initial README, license, or other commit, resolve that explicitly before pushing. Do not import the private development history to reconcile it.
+
+## GitHub repository settings
+
+After the repository is available on GitHub:
+
+- Set a description and topics such as `rust`, `renderer`, `path-tracing`, `openpbr`, `usd`, `egui`, and `wgpu`.
+- Enable Issues and Actions, and enable [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) so the process in `SECURITY.md` is available.
+- Keep Actions permissions restricted to read access by default. The source CI workflow declares `contents: read` and does not publish releases.
+- Once CI has run, configure the desired `main` branch protection and required build checks.
+
+No GitHub settings are changed by these repository files.
+
+## Prepare a version
+
+1. Update `rust/Cargo.toml` and its lockfile package version, plus `CFBundleShortVersionString` in `rust/build-macos.sh`, together. The current application version is 0.10.1.
+2. Move the relevant `CHANGELOG.md` notes into a dated version entry. State known platform and renderer limitations.
+3. Complete the source review and run CI. Inspect build results on macOS, Windows, and Linux; the existence of a workflow is not a passing result.
+4. Test native GPU behavior and representative import/render/export workflows on the actual supported hardware. Default headless tests do not establish GPU compatibility or visual parity.
+5. If publishing binaries, complete the packaging steps below before tagging. Keep release notes explicit about which artifacts and platforms were tested.
+6. Commit the final release changes, create an annotated tag such as `v0.10.1`, and push that tag. Create the GitHub Release from the reviewed tag; use a prerelease while compatibility remains experimental.
+
+## Binary packaging
+
+Distribute `LICENSE`, `THIRD_PARTY_NOTICES.md`, `rust/licenses/`, and the vendored OpenPBR/GLM license texts with every binary package. Also collect the license texts, copyright notices, and any required notices from every Rust dependency resolved in the release lockfile, including transitive and target-specific dependencies. Use the matching Cargo registry sources and preserve multiple applicable license files. This repository's hand-written notices are not a replacement for that binary dependency inventory.
+
+For each target:
+
+| Target | Packaging requirements |
+| --- | --- |
+| macOS | Run `sh rust/build-macos.sh`. It places project and bundled-asset notices in `Contents/Resources` and bundles the provisioned Python/OpenUSD tree with package license metadata. Add the collected Rust dependency notices to the distribution. Verify the macOS deployment target: the legacy converter is built for macOS 14 while the bundle currently declares 11.0; resolve and test the supported minimum before advertising compatibility. Use developer signing/notarization for public app binaries. |
+| Windows | Run the pinned DXC setup before `cargo build --release --locked --manifest-path rust/Cargo.toml`. Ship `beaver3d-rust.exe`, `dxcompiler.dll`, `dxil.dll`, and `dxc-licenses/` together, plus all project and dependency notices. USD import also needs a provisioned runtime or `BEAVER_USD_PYTHON`; a standalone installer/runtime bundle remains pending. |
+| Linux | Build on a documented distribution and report its graphics and native library requirements. Ship project and dependency notices. USD import needs the local runtime or `BEAVER_USD_PYTHON`; a standalone installer/runtime bundle remains pending. |
+
+Do not attach an entire `target/`, `.runtime/`, or `dist/` tree without reviewing its contents. The macOS packager retains old runtime directories during replacement to protect running apps; use a clean staging directory for distributable builds so previous runtimes are not shipped. Keep Python's license files and installed package license metadata with any redistributed runtime. Review DXC's included release notes for its component licenses.
+
+Create archives from clean staging directories, verify that each archive contains its runtime companions and notices, and produce SHA-256 checksums. Test extracted packages on machines without the development toolchain before describing them as standalone builds.
+
+## Current preparation status
+
+- Project license, contributor/security documentation, templates, and source CI configuration are prepared.
+- Project and bundled-asset notices are included in macOS packaging.
+- Builds, tests, native GPU checks, signing, binary dependency inventories, and binary package verification remain release tasks for the maintainer.
+- Pushing source, creating a tag, changing GitHub settings, and publishing a GitHub Release are separate actions.

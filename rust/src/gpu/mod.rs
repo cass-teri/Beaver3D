@@ -1,0 +1,1912 @@
+//! Portable wgpu compute path tracing. CPU material images are uploaded as
+//! packed linear RGBA16F texels; no native ray tracing extension is required.
+use crate::pathtrace::fuzz_lut;
+use crate::{
+    assets::{ImageMap, SceneAssets},
+    denoise::{self, Rect, RenderImages},
+    document::*,
+    pathtrace::{Film, FilmPixel, SceneGeometry, TraceScene, bvh::FlatNode, caustics},
+    render_job::{EXPORT_PREVIEW_INTERVAL, export_preview_region},
+    viewport::{Camera, RenderOptions},
+};
+use bytemuck::{Pod, Zeroable};
+use eframe::egui::{Color32, ColorImage};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use wgpu::util::DeviceExt;
+
+mod paging;
+const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/trace.wgsl"));
+const PHOTON_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/photons.wgsl"));
+const TILE: usize = 512;
+/// Resident texture budget, also capped by the device's storage binding limit.
+/// At 512 MiB the OpenPBR Playground's textures were resampled to about 43%
+/// of their imported resolution on the GPU; 2 GiB keeps them close to the CPU
+/// render. Scenes beyond it still shrink uniformly; a GPU budget pages instead.
+const IMAGE_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
+const TEXEL_BYTES: u64 = 8;
+const PHOTON_BATCH: u32 = 16_384;
+
+pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let descriptor = wgpu::InstanceDescriptor::from_env_or_default();
+    #[cfg(target_os = "windows")]
+    {
+        let mut descriptor = descriptor;
+        descriptor.backends = wgpu::Backends::DX12;
+        // Keep API validation; shader debug output disables DXC optimization and
+        // makes the full reference model prohibitively expensive to compile.
+        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+        let compiler = std::env::current_exe()
+            .expect("Windows executable path")
+            .with_file_name("dxcompiler.dll");
+        descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
+            dxc_path: compiler.to_string_lossy().into_owned(),
+            max_shader_model: wgpu::DxcShaderModel::V6_7,
+        };
+        descriptor
+    }
+    #[cfg(not(target_os = "windows"))]
+    descriptor
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Parameters {
+    resolution: [u32; 4],
+    tile: [u32; 4],
+    scene: [u32; 4], // record denoising moments, BVH node count, environment offset, has environment
+    camera: [f32; 4],
+    pan: [f32; 4],
+    light: [f32; 4],
+    key_direction: [f32; 4],
+    fill_direction: [f32; 4],
+    key_color: [f32; 4],
+    fill_color: [f32; 4],
+    rim_direction: [f32; 4],
+    rim_color: [f32; 4],
+    background: [f32; 4],
+    environment: [f32; 4],
+    environment_size: [u32; 4],
+    atmosphere: [f32; 2],
+    shader_style: u32,
+    toon_shadow_ambient: f32,
+    shader_ramp: [f32; 4],
+    paint_shadows: [f32; 4],
+    paint_highlights: [f32; 4],
+    paint_weights: [[f32; 4]; 2],
+    optics: [f32; 4],
+    environment_axes: [[f32; 4]; 3],
+    photon_state: [u32; 4], // launched, stored, depth limit, dispatch offset
+    photon_settings: [f32; 4],
+    photon_guide: [f32; 4],
+    lobe_depth: [u32; 4],
+    transport: [f32; 4],
+    filter: [f32; 4],
+    volume: [f32; 4],
+    sampling: [u32; 4], // frame seed, coherent ratio bits, texture page table offset, replay flag
+}
+// Two FilmPixel slots store one photon. The map precedes tile radiance
+// in the shared storage buffer, conserving a compute storage binding.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuPhoton {
+    position_material: [f32; 4],
+    normal_valid: [f32; 4],
+    _position_padding: [f32; 4],
+    incoming_key: [f32; 4],
+    power: [f32; 4],
+    _incoming_padding: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuTriangle {
+    p0: [f32; 4],
+    p1: [f32; 4],
+    p2: [f32; 4],
+    n0: [f32; 4],
+    n1: [f32; 4],
+    n2: [f32; 4],
+    uv0: [f32; 4],
+    uv1: [f32; 4],
+    uv2: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuMap {
+    info: [u32; 4],
+    transform: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuMaterial {
+    reference: [[f32; 4]; 21],
+    base: [f32; 4],
+    surface: [f32; 4],
+    normal: [f32; 4],
+    emission: [f32; 4],
+    specular: [f32; 4],
+    physical: [f32; 4],
+    transmission: [f32; 4],
+    volume: [f32; 4],
+    coat: [f32; 4],
+    coat_color: [f32; 4],
+    fuzz: [f32; 4],
+    fuzz_color: [f32; 4],
+    subsurface: [f32; 4],
+    subsurface_color: [f32; 4],
+    optical: [f32; 4],
+    scatter: [f32; 4],
+    surface_tangent: [f32; 4],
+    coat_normal: [f32; 4],
+    coat_tangent: [f32; 4],
+    photon: [u32; 4],
+    paint: [f32; 4],
+    maps: [GpuMap; crate::assets::SURFACE_MAPS.len()],
+}
+fn four(v: V3, w: f32) -> [f32; 4] {
+    [v[0], v[1], v[2], w]
+}
+/// Light groups travel in the emitter buffer as three 16-byte records:
+/// (first entry, centre), (entry count, radius, power), (planar flag, normal).
+fn light_group_records(
+    groups: &[crate::emitters::Group],
+) -> impl Iterator<Item = crate::emitters::Emitter> + '_ {
+    use crate::emitters::Emitter;
+    groups.iter().flat_map(|g| {
+        let planar = dot(g.normal, g.normal) > 0.5;
+        [
+            Emitter {
+                triangle: g.first,
+                cdf: g.center[0],
+                area_pdf: g.center[1],
+                padding: g.center[2],
+            },
+            Emitter {
+                triangle: g.count,
+                cdf: g.radius,
+                area_pdf: g.power,
+                padding: 0.,
+            },
+            Emitter {
+                triangle: u32::from(planar),
+                cdf: g.normal[0],
+                area_pdf: g.normal[1],
+                padding: g.normal[2],
+            },
+        ]
+    })
+}
+struct PackedScene<'a> {
+    triangles: Vec<GpuTriangle>,
+    /// Global power-ordered emitters, then the same emitters ordered by light
+    /// group, then three records per group (see `light_group_records`).
+    emitters: Vec<crate::emitters::Emitter>,
+    emitter_count: u32,
+    light_groups: u32,
+    environment_cdf: Vec<crate::environment_sampling::Cell>,
+    environment_grid: [u32; 2],
+    nodes: Vec<FlatNode>,
+    materials: Vec<GpuMaterial>,
+    images: Vec<Cow<'a, ImageMap>>,
+    environment: [u32; 4],
+    image_bytes: u64,
+    guide_scene: Option<TraceScene>,
+}
+impl<'a> PackedScene<'a> {
+    fn new(
+        doc: &Document,
+        assets: &'a SceneAssets,
+        image_budget: Option<u64>,
+        prepare_guides: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Self>, String> {
+        doc.validate()?;
+        let bounds = doc.bounds();
+        let (_, extent) = bounds;
+        let Some(geometry) = SceneGeometry::new(doc, assets, bounds, cancel) else {
+            return Ok(None);
+        };
+        let (nodes, indices) = geometry.bvh.flattened();
+        let distribution = &geometry.emitters;
+        let mut reverse = vec![0u32; indices.len()];
+        for (new, old) in indices.iter().enumerate() {
+            reverse[*old] = new as u32;
+        }
+        let emitter_count = distribution.entries.len() as u32;
+        let light_groups = distribution.groups.len() as u32;
+        let emitters = distribution
+            .entries
+            .iter()
+            .chain(&distribution.group_entries)
+            .map(|e| crate::emitters::Emitter {
+                triangle: reverse[e.triangle as usize],
+                ..*e
+            })
+            .chain(light_group_records(&distribution.groups))
+            .collect();
+        let triangles = indices
+            .iter()
+            .map(|index| {
+                let t = &geometry.triangles[*index];
+                let uv1 = t.uv1.unwrap_or(t.uv);
+                let uv = |i: usize| [t.uv[i][0], t.uv[i][1], uv1[i][0], uv1[i][1]];
+                let colors = t.colors.unwrap_or([0xffffff; 3]);
+                GpuTriangle {
+                    p0: four(t.positions[0], t.material as f32),
+                    p1: four(t.positions[1], distribution.area_pdfs[*index]),
+                    // Bit 0: vertex paint. Higher bits: light group + 1.
+                    p2: four(
+                        t.positions[2],
+                        (u32::from(t.colors.is_some())
+                            + 2 * distribution
+                                .triangle_groups
+                                .get(*index)
+                                .map_or(0, |g| g.wrapping_add(1))) as f32,
+                    ),
+                    n0: four(t.normals[0], colors[0] as f32),
+                    n1: four(t.normals[1], colors[1] as f32),
+                    n2: four(t.normals[2], colors[2] as f32),
+                    uv0: uv(0),
+                    uv1: uv(1),
+                    uv2: uv(2),
+                }
+            })
+            .collect();
+        let mut images = vec![];
+        let mut identities = HashMap::new();
+        let mut add_image = |image: &'a ImageMap| -> u32 {
+            let identity = image as *const ImageMap as usize;
+            *identities.entry(identity).or_insert_with(|| {
+                images.push(Cow::Borrowed(image));
+                images.len() as u32 - 1
+            })
+        };
+        let default = GpuMap {
+            info: [0, 0, 0, 4],
+            transform: [1., 1., 0., 0.],
+        };
+        let mut materials: Vec<GpuMaterial> = doc
+            .materials
+            .iter()
+            .enumerate()
+            .map(|(index, m)| {
+                let maps = std::array::from_fn(|slot| {
+                    let key = crate::assets::SURFACE_MAPS[slot].0;
+                    if let Some(map) = assets.materials.get(index).and_then(|m| m.get(key)) {
+                        let (image, flags, transform) = map.gpu_binding();
+                        let layer = add_image(image);
+                        GpuMap {
+                            info: [layer, image.width as u32, image.height as u32, flags],
+                            transform,
+                        }
+                    } else {
+                        default
+                    }
+                });
+                let vector = |key: &str| {
+                    four(
+                        input(m, key, [1.; 3]),
+                        if m["inputs"][key].is_object() { 1. } else { 0. },
+                    )
+                };
+                GpuMaterial {
+                    reference: crate::openpbr::Inputs::from_material(
+                        m,
+                        |_| [1.; 3],
+                        [0., 0., 1.],
+                        [1., 0., 0.],
+                        [0., 0., 1.],
+                        [1., 0., 0.],
+                        extent * 50.,
+                    )
+                    .p,
+                    base: four(
+                        input(m, "base_color", [0.8; 3]),
+                        input(m, "base_metalness", [0.; 3])[0],
+                    ),
+                    surface: [
+                        input(m, "specular_roughness", [0.3; 3])[0],
+                        input(m, "geometry_opacity", [1.; 3])[0],
+                        if assets
+                            .materials
+                            .get(index)
+                            .and_then(|m| m.get("geometry_normal"))
+                            .is_some()
+                        {
+                            1.
+                        } else {
+                            0.
+                        },
+                        input(m, "specular_roughness_anisotropy", [0.; 3])[0],
+                    ],
+                    normal: four(
+                        input(m, "geometry_normal", [1.; 3]),
+                        input(m, "transmission_dispersion_abbe_number", [20.; 3])[0],
+                    ),
+                    emission: four(
+                        input(m, "emission_color", [1.; 3]),
+                        input(m, "emission_luminance", [0.; 3])[0].max(0.),
+                    ),
+                    specular: four(
+                        input(m, "specular_color", [1.; 3]),
+                        input(m, "specular_weight", [1.; 3])[0],
+                    ),
+                    physical: [
+                        input(m, "specular_ior", [1.5; 3])[0],
+                        input(m, "base_weight", [1.; 3])[0],
+                        if crate::plates::is_plate(m) {
+                            2.
+                        } else if m["beaverAnalyticLight"].as_bool().unwrap_or(false) {
+                            1.
+                        } else {
+                            0.
+                        },
+                        if m["inputs"]["geometry_normal"].is_object() {
+                            1.
+                        } else {
+                            0.
+                        },
+                    ],
+                    transmission: [
+                        input(m, "transmission_weight", [0.; 3])[0],
+                        input(m, "transmission_depth", [0.; 3])[0]
+                            * doc
+                                .usd
+                                .as_ref()
+                                .and_then(|u| u["metersPerUnit"].as_f64())
+                                .unwrap_or(1.) as f32
+                            * 2.
+                            / extent,
+                        input(m, "geometry_thin_walled", [0.; 3])[0],
+                        doc.glass_frosting(m),
+                    ],
+                    volume: four(
+                        input(m, "transmission_color", [1.; 3]),
+                        input(m, "coat_weight", [0.; 3])[0],
+                    ),
+                    coat: [
+                        input(m, "coat_ior", [1.6; 3])[0],
+                        input(m, "coat_roughness", [0.; 3])[0],
+                        input(m, "coat_roughness_anisotropy", [0.; 3])[0],
+                        input(m, "coat_darkening", [1.; 3])[0],
+                    ],
+                    coat_color: four(input(m, "coat_color", [1.; 3]), 0.),
+                    fuzz: [
+                        input(m, "fuzz_weight", [0.; 3])[0],
+                        input(m, "fuzz_roughness", [0.5; 3])[0],
+                        input(m, "base_diffuse_roughness", [0.; 3])[0],
+                        input(m, "subsurface_scatter_anisotropy", [0.; 3])[0],
+                    ],
+                    fuzz_color: four(input(m, "fuzz_color", [1.; 3]), 0.),
+                    subsurface: four(
+                        input(m, "subsurface_radius_scale", [1., 0.5, 0.25]),
+                        input(m, "subsurface_radius", [1.; 3])[0] * 0.01 * (2. / extent),
+                    ),
+                    subsurface_color: four(
+                        input(m, "subsurface_color", [0.8; 3]),
+                        input(m, "subsurface_weight", [0.; 3])[0],
+                    ),
+                    scatter: four(
+                        input(m, "transmission_scatter", [0.; 3]),
+                        input(m, "transmission_scatter_anisotropy", [0.; 3])[0],
+                    ),
+                    optical: [
+                        input(m, "thin_film_weight", [0.; 3])[0],
+                        input(m, "thin_film_thickness", [0.5; 3])[0],
+                        input(m, "thin_film_ior", [1.4; 3])[0],
+                        input(m, "transmission_dispersion_scale", [0.; 3])[0],
+                    ],
+                    surface_tangent: vector("geometry_tangent"),
+                    coat_normal: vector("geometry_coat_normal"),
+                    coat_tangent: vector("geometry_coat_tangent"),
+                    photon: [u32::from(caustics::participates(m)), 0, 0, 0],
+                    paint: four(crate::shader_presets::paint_material(m), 0.),
+                    maps,
+                }
+            })
+            .collect();
+        let mut environment = assets.environment.as_ref().map_or([0, 1, 1, 0], |env| {
+            let source = env.source();
+            [
+                add_image(source),
+                source.width as u32,
+                source.height as u32,
+                1,
+            ]
+        });
+        // Pack by actual texel count so a wide UDIM atlas does not inflate
+        // the allocation for every other texture in the scene.
+        let texel_budget = image_budget.map_or(u64::from(u32::MAX), |budget| {
+            budget.min(IMAGE_BUDGET) / TEXEL_BYTES
+        });
+        if texel_budget < images.len().max(1) as u64 {
+            return Err("GPU image budget cannot fit one texel per image".into());
+        }
+        let texels_at = |scale: f64| {
+            images
+                .iter()
+                .map(|image| {
+                    let [width, height] = image.scaled_dimensions(scale);
+                    width as u64 * height as u64
+                })
+                .sum::<u64>()
+        };
+        if texels_at(1.) > texel_budget {
+            if image_budget.is_none() {
+                return Err("GPU scene exceeds the virtual texture address space".into());
+            }
+            let (mut low, mut high) = (0., 1.);
+            for _ in 0..24 {
+                let scale = (low + high) * 0.5;
+                if texels_at(scale) <= texel_budget {
+                    low = scale;
+                } else {
+                    high = scale;
+                }
+            }
+            for image in &mut images {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                if image.scaled_dimensions(low) != [image.width, image.height] {
+                    *image = Cow::Owned(image.resized(low));
+                }
+            }
+        }
+        let mut texels = 0;
+        let offsets: Vec<_> = images
+            .iter()
+            .map(|image| {
+                let offset = texels;
+                texels += image.texel_count() as u32;
+                offset
+            })
+            .collect();
+        for material in &mut materials {
+            for map in &mut material.maps {
+                if map.info[1] > 0 {
+                    let index = map.info[0] as usize;
+                    let image = &images[index];
+                    map.info[..3].copy_from_slice(&[
+                        offsets[index],
+                        image.width as u32,
+                        image.height as u32,
+                    ]);
+                }
+            }
+        }
+        let environment_index = environment[0] as usize;
+        if environment[3] > 0 {
+            let image = &images[environment_index];
+            environment[..3].copy_from_slice(&[
+                offsets[environment_index],
+                image.width as u32,
+                image.height as u32,
+            ]);
+        }
+        let image_bytes = u64::from(texels.max(1)) * TEXEL_BYTES;
+        let (environment_cdf, environment_grid) = if environment[3] > 0 {
+            let distribution =
+                crate::environment_sampling::Distribution::new(&images[environment_index]);
+            let grid = [distribution.width as u32, distribution.height as u32];
+            (distribution.cells, grid)
+        } else {
+            (Vec::new(), [1, 1])
+        };
+        let guide_scene =
+            prepare_guides.then(|| TraceScene::from_geometry(doc, assets.clone(), geometry));
+        Ok(Some(Self {
+            environment_cdf,
+            environment_grid,
+            emitters,
+            emitter_count,
+            light_groups,
+            triangles,
+            nodes,
+            materials,
+            images,
+            environment,
+            image_bytes,
+            guide_scene,
+        }))
+    }
+    fn scene_storage_sizes(&self) -> [usize; 5] {
+        [
+            self.triangles.len() * std::mem::size_of::<GpuTriangle>(),
+            self.nodes.len() * std::mem::size_of::<FlatNode>(),
+            self.materials.len() * std::mem::size_of::<GpuMaterial>(),
+            self.emitters.len() * std::mem::size_of::<crate::emitters::Emitter>(),
+            self.environment_cdf.len() * std::mem::size_of::<crate::environment_sampling::Cell>(),
+        ]
+    }
+
+    fn check_limits(&self, limits: &wgpu::Limits, paged: bool) -> Result<(), String> {
+        let sizes = self.scene_storage_sizes();
+        // Triangle data can be paged. The BVH and other scene buffers stay bound.
+        for &bytes in &sizes[usize::from(paged)..] {
+            if bytes as u64 > limits.max_storage_buffer_binding_size as u64
+                || bytes as u64 > limits.max_buffer_size
+            {
+                return Err(format!(
+                    "Scene buffer requires {:.1} MiB; GPU device permits {:.1} MiB",
+                    bytes as f64 / 1048576.,
+                    (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size)
+                        as f64
+                        / 1048576.
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+pub(crate) struct RenderDevice {
+    pub id: String,
+    pub name: String,
+    adapter: wgpu::Adapter,
+    context: Mutex<Option<Arc<GpuContext>>>,
+}
+
+impl RenderDevice {
+    pub fn available(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        adapters: &[wgpu::Adapter],
+    ) -> Vec<Arc<Self>> {
+        let mut devices = Vec::new();
+        let mut occurrences = HashMap::new();
+        let primary_info = adapter.get_info();
+        let primary_index = adapters
+            .iter()
+            .position(|candidate| candidate == adapter)
+            .or_else(|| {
+                let mut matching = adapters
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, candidate)| candidate.get_info() == primary_info);
+                let (index, _) = matching.next()?;
+                matching.next().is_none().then_some(index)
+            });
+        let ambiguous_primary = primary_index.is_none()
+            && adapters
+                .iter()
+                .any(|candidate| candidate.get_info() == primary_info);
+        let enumerated = adapters
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != primary_index)
+            .map(|(_, adapter)| (adapter, false));
+        for (candidate, primary) in std::iter::once((adapter, true)).chain(enumerated) {
+            let info = candidate.get_info();
+            if info.device_type == wgpu::DeviceType::Cpu
+                || !candidate
+                    .get_downlevel_capabilities()
+                    .flags
+                    .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+                || candidate.limits().max_storage_buffers_per_shader_stage < 8
+            {
+                continue;
+            }
+            let (id, name) = if primary && ambiguous_primary {
+                (
+                    "auto".to_owned(),
+                    format!("{} ({:?})", info.name, info.backend),
+                )
+            } else {
+                let key = format!(
+                    "{:?}/{:x}/{:x}/{}",
+                    info.backend, info.vendor, info.device, info.name
+                );
+                let number = occurrences.entry(key.clone()).or_insert(0);
+                *number += 1;
+                (
+                    format!("gpu/{key}/{number}"),
+                    format!("{} ({:?}, {})", info.name, info.backend, number),
+                )
+            };
+            devices.push(Arc::new(Self {
+                id,
+                name,
+                adapter: candidate.clone(),
+                context: Mutex::new(
+                    primary.then(|| Arc::new(GpuContext::new(device.clone(), queue.clone(), info))),
+                ),
+            }));
+        }
+        devices
+    }
+
+    pub fn context(&self) -> Result<Arc<GpuContext>, String> {
+        let mut cached = self
+            .context
+            .lock()
+            .map_err(|_| "GPU device lock is unavailable")?;
+        if let Some(context) = cached.as_ref() {
+            return Ok(context.clone());
+        }
+        let (device, queue) =
+            pollster::block_on(self.adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("Beaver3D render device"),
+                required_limits: device_limits(&self.adapter),
+                ..Default::default()
+            }))
+            .map_err(|error| format!("Could not open {}: {error}", self.name))?;
+        let context = Arc::new(GpuContext::new(device, queue, self.adapter.get_info()));
+        *cached = Some(context.clone());
+        Ok(context)
+    }
+}
+
+struct TileOutput<'a, P> {
+    image: ColorImage,
+    raw_image: Option<ColorImage>,
+    alpha: Option<&'a mut [u8]>,
+    linear: Option<&'a mut [[f32; 4]]>,
+    work: u64,
+    progress: P,
+}
+
+pub struct GpuContext {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: Mutex<Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>>,
+    photon_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
+    serial: Mutex<()>,
+    pub name: String,
+}
+impl GpuContext {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo) -> Self {
+        Self {
+            device,
+            queue,
+            pipeline: Mutex::new(None),
+            photon_pipeline: Mutex::new(None),
+            serial: Mutex::new(()),
+            name: format!("GPU / {:?} / {}", info.backend, info.name),
+        }
+    }
+    fn check<T>(&self, action: impl FnOnce() -> T) -> Result<T, String> {
+        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let value = action();
+        let mut errors = vec![];
+        for _ in 0..3 {
+            if let Some(error) = pollster::block_on(self.device.pop_error_scope()) {
+                errors.push(error.to_string());
+            }
+        }
+        if errors.is_empty() {
+            Ok(value)
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+    fn pipeline(&self) -> Result<(wgpu::ComputePipeline, wgpu::BindGroupLayout), String> {
+        let mut cache = self
+            .pipeline
+            .lock()
+            .map_err(|_| "GPU pipeline cache is unavailable")?;
+        if let Some(pipeline) = cache.as_ref() {
+            return Ok(pipeline.clone());
+        }
+        let result = self.check(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Beaver path tracer"),
+                    source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+                });
+            let layout = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Trace inputs"),
+                    entries: &[
+                        buffer_entry(0, wgpu::BufferBindingType::Uniform),
+                        buffer_entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
+                        buffer_entry(2, wgpu::BufferBindingType::Storage { read_only: true }),
+                        buffer_entry(3, wgpu::BufferBindingType::Storage { read_only: true }),
+                        buffer_entry(4, wgpu::BufferBindingType::Storage { read_only: true }),
+                        buffer_entry(5, wgpu::BufferBindingType::Storage { read_only: false }),
+                        buffer_entry(6, wgpu::BufferBindingType::Storage { read_only: true }),
+                        buffer_entry(7, wgpu::BufferBindingType::Storage { read_only: true }),
+                        buffer_entry(8, wgpu::BufferBindingType::Storage { read_only: true }),
+                    ],
+                });
+            let pipeline_layout =
+                self.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Trace pipeline layout"),
+                        bind_group_layouts: &[&layout],
+                        push_constant_ranges: &[],
+                    });
+            let pipeline = self
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Progressive GPU tracing"),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+            (pipeline, layout)
+        })?;
+        *cache = Some(result.clone());
+        Ok(result)
+    }
+    fn photon_pipeline(
+        &self,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Result<wgpu::ComputePipeline, String> {
+        let mut cache = self
+            .photon_pipeline
+            .lock()
+            .map_err(|_| "GPU photon pipeline cache is unavailable")?;
+        if let Some(pipeline) = cache.as_ref() {
+            return Ok(pipeline.clone());
+        }
+        let pipeline = self.check(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Beaver photon tracer"),
+                    source: wgpu::ShaderSource::Wgsl(PHOTON_SHADER.into()),
+                });
+            let layout = self
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Photon pipeline layout"),
+                    bind_group_layouts: &[layout],
+                    push_constant_ranges: &[],
+                });
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Photon tracing"),
+                    layout: Some(&layout),
+                    module: &module,
+                    entry_point: Some("trace_photons"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        })?;
+        *cache = Some(pipeline.clone());
+        Ok(pipeline)
+    }
+
+    fn wait(&self, index: wgpu::SubmissionIndex) -> Result<(), String> {
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .map(|_| ())
+            .map_err(|e| format!("GPU completion failed: {e}"))
+    }
+    #[cfg(test)]
+    pub fn render(
+        &self,
+        request: &crate::render_job::Request,
+        cancel: &AtomicBool,
+        progress: impl FnMut(u32, Option<RenderImages>) + Send,
+    ) -> Result<Option<ColorImage>, String> {
+        self.render_with_output(request, cancel, None, None, progress)
+    }
+
+    #[cfg(test)]
+    pub fn render_with_output(
+        &self,
+        request: &crate::render_job::Request,
+        cancel: &AtomicBool,
+        alpha: Option<&mut [u8]>,
+        linear: Option<&mut [[f32; 4]]>,
+        progress: impl FnMut(u32, Option<RenderImages>) + Send,
+    ) -> Result<Option<ColorImage>, String> {
+        Self::render_on_devices(&[self], request, cancel, alpha, linear, progress)
+    }
+
+    pub(crate) fn render_on_devices(
+        devices: &[&Self],
+        request: &crate::render_job::Request,
+        cancel: &AtomicBool,
+        alpha: Option<&mut [u8]>,
+        linear: Option<&mut [[f32; 4]]>,
+        progress: impl FnMut(u32, Option<RenderImages>) + Send,
+    ) -> Result<Option<ColorImage>, String> {
+        let mut edge = if !request.full_render && request.size.iter().all(|n| *n <= 1024) {
+            1024
+        } else {
+            TILE
+        };
+        if request.sampling.chunk_edge != 0 {
+            edge = request.sampling.chunk_edge;
+        }
+        if devices.len() > 1 {
+            // Keep small viewports divisible between devices, too.
+            let longest = request.size[0].max(request.size[1]);
+            edge = edge.min(longest.div_ceil(devices.len()).max(1));
+        }
+        Self::render_tiles(devices, request, cancel, edge, alpha, linear, progress)
+    }
+
+    #[cfg(test)]
+    fn render_tiled(
+        &self,
+        request: &crate::render_job::Request,
+        cancel: &AtomicBool,
+        edge: usize,
+        alpha: Option<&mut [u8]>,
+        linear: Option<&mut [[f32; 4]]>,
+        progress: impl FnMut(u32, Option<RenderImages>) + Send,
+    ) -> Result<Option<ColorImage>, String> {
+        Self::render_tiles(&[self], request, cancel, edge, alpha, linear, progress)
+    }
+
+    fn render_tiles(
+        devices: &[&Self],
+        request: &crate::render_job::Request,
+        cancel: &AtomicBool,
+        edge: usize,
+        alpha: Option<&mut [u8]>,
+        linear: Option<&mut [[f32; 4]]>,
+        progress: impl FnMut(u32, Option<RenderImages>) + Send,
+    ) -> Result<Option<ColorImage>, String> {
+        assert!((1..=1024).contains(&edge));
+        let region = request.output_rect();
+        let columns = region.width.div_ceil(edge);
+        let tile_count = columns * region.height.div_ceil(edge);
+        let image = ColorImage::filled(request.size, Color32::TRANSPARENT);
+        let output = Mutex::new(TileOutput {
+            raw_image: (!request.full_render).then(|| image.clone()),
+            image,
+            alpha,
+            linear,
+            work: 0,
+            progress,
+        });
+        let count = devices.len().min(tile_count);
+        let next_tile = AtomicUsize::new(count);
+        let failed = AtomicBool::new(false);
+        let worker = |initial_tile: usize, gpu: &Self| {
+            let mut initial_tile = Some(initial_tile);
+            let tiles = std::iter::from_fn(|| {
+                if failed.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let index = initial_tile
+                    .take()
+                    .unwrap_or_else(|| next_tile.fetch_add(1, Ordering::Relaxed));
+                if index >= tile_count {
+                    return None;
+                }
+                let x = (index % columns) * edge;
+                let y = (index / columns) * edge;
+                Some(Rect {
+                    x: region.x + x,
+                    y: region.y + y,
+                    width: (region.width - x).min(edge),
+                    height: (region.height - y).min(edge),
+                })
+            });
+            let result = gpu.trace_tiles(request, cancel, edge, tiles, &output);
+            if result.is_err() {
+                failed.store(true, Ordering::Relaxed);
+            }
+            result
+        };
+        if count == 1 {
+            worker(0, devices[0])?;
+        } else {
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = devices[..count]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, gpu)| scope.spawn(move || worker(index, gpu)))
+                    .collect();
+                let mut result = Ok(());
+                for worker in workers {
+                    let completed = worker
+                        .join()
+                        .unwrap_or_else(|_| Err("GPU tile worker stopped unexpectedly".into()));
+                    result = result.and(completed);
+                }
+                result
+            })?;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let output = output.into_inner().unwrap();
+        let expected_work = (region.width * region.height) as u64 * u64::from(request.samples);
+        if output.work != expected_work {
+            return Err("GPU workers did not finish all tiles".into());
+        }
+        Ok(Some(output.image))
+    }
+
+    fn trace_tiles(
+        &self,
+        request: &crate::render_job::Request,
+        cancel: &AtomicBool,
+        tile_edge: usize,
+        tiles: impl Iterator<Item = Rect>,
+        output: &Mutex<TileOutput<'_, impl FnMut(u32, Option<RenderImages>)>>,
+    ) -> Result<(), String> {
+        // Serialize compute jobs on the shared UI device; never wait on the UI thread.
+        let _guard = loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            match self.serial.try_lock() {
+                Ok(lock) => break lock,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(_) => return Err("GPU worker lock is unavailable".into()),
+            }
+        };
+        let limits = self.device.limits();
+        let binding_limit = limits
+            .max_buffer_size
+            .min(u64::from(limits.max_storage_buffer_binding_size));
+        let gpu_budget_mib = request.sampling.gpu_budget_mib;
+        let triangle_bytes = (request.document.triangles.len() * size_of::<GpuTriangle>()) as u64;
+        // Preserve the existing automatic texture fit for ordinary resident renders.
+        let pack_budget =
+            (gpu_budget_mib == 0 && triangle_bytes <= binding_limit).then_some(binding_limit);
+        let finish = request.options.style_finish();
+        let style_halo = finish.halo(request.size);
+        let Some(scene) = PackedScene::new(
+            &request.document,
+            &request.assets,
+            pack_budget,
+            request.denoise.active() || style_halo > 0,
+            cancel,
+        )?
+        else {
+            return Ok(());
+        };
+        let (pipeline, layout) = self.pipeline()?;
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let halo = style_halo
+            + request.options.post_process.halo(request.size)
+            + if request.denoise.active() {
+                denoise::HALO
+            } else {
+                0
+            };
+        let photon_config = request
+            .caustics
+            .filter(|_| !scene.emitters.is_empty())
+            .and_then(|settings| {
+                caustics::guide_bounds(&request.document, &request.assets, cancel)
+                    .map(|guide| (settings, guide))
+            });
+        let photon_capacity = photon_config.map_or(0, |(settings, _)| u64::from(settings.count))
+            * std::mem::size_of::<GpuPhoton>() as u64;
+        let pixels = (request.size[0].min(tile_edge + 2 * halo)
+            * request.size[1].min(tile_edge + 2 * halo)
+            * std::mem::size_of::<FilmPixel>()) as u64;
+        if pixels + photon_capacity > binding_limit {
+            return Err("Tile and photon map exceed the GPU storage binding limit".into());
+        }
+        let flush_samples = request.sampling.flush_samples;
+        let custom_flush = flush_samples > 1;
+        let mut budget_lanes = ((binding_limit - photon_capacity) / pixels)
+            .min(u64::from(limits.max_compute_workgroups_per_dimension))
+            as u32;
+        let photon_readback =
+            photon_capacity.min(u64::from(PHOTON_BATCH) * std::mem::size_of::<GpuPhoton>() as u64);
+        let budget = if gpu_budget_mib == 0 {
+            u64::MAX
+        } else {
+            u64::from(gpu_budget_mib) * 1024 * 1024
+        };
+        let auxiliary_bytes = scene.scene_storage_sizes()[1..]
+            .iter()
+            .map(|&bytes| bytes.max(16) as u64)
+            .sum::<u64>()
+            + size_of::<Parameters>() as u64
+            + paging::TABLE_START
+            + photon_capacity;
+        let fixed_bytes = auxiliary_bytes + triangle_bytes.max(16) + scene.image_bytes;
+        let minimum = pixels + pixels.max(photon_readback);
+        let paged = triangle_bytes > binding_limit
+            || scene.image_bytes > binding_limit
+            || fixed_bytes + minimum > budget;
+        scene.check_limits(&limits, paged)?;
+        let mut pages = if paged {
+            if photon_capacity > 0 {
+                return Err("GPU scene paging requires CPU fallback for photon caustics".into());
+            }
+            // One film plane plus a same-sized page-fault plane, with shared readback.
+            if 2 * pixels > binding_limit || auxiliary_bytes + 3 * pixels >= budget {
+                return Err(format!(
+                    "GPU trace buffers need {:.1} MiB on {} (budget: {gpu_budget_mib} MiB); tile leaves no room for paging",
+                    (fixed_bytes + minimum) as f64 / 1048576.,
+                    self.name
+                ));
+            }
+            let cache_budget =
+                (budget - auxiliary_bytes - 3 * pixels).min(if gpu_budget_mib == 0 {
+                    IMAGE_BUDGET
+                } else {
+                    budget
+                });
+            budget_lanes = 1;
+            Some(paging::Pages::new(&scene, cache_budget, binding_limit)?)
+        } else {
+            let available = budget - fixed_bytes;
+            let lane_bytes = (available / 2).min(available - photon_readback);
+            budget_lanes = budget_lanes.min((lane_bytes / pixels).min(u64::from(u32::MAX)) as u32);
+            None
+        };
+        let mut lanes = request
+            .sampling
+            .parallel_samples
+            .min(request.samples)
+            .min(budget_lanes);
+        if custom_flush {
+            lanes = lanes.min(flush_samples);
+        }
+        let pixels = pixels * u64::from(lanes);
+        let frame_seed = request.sampling.frame_seed(&request.document);
+        let resources = self.check(|| {
+            let triangles = if let Some(pages) = &pages {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Triangle pages"),
+                    size: pages.triangle_bytes(),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            } else {
+                storage(
+                    &self.device,
+                    "Triangles",
+                    bytemuck::cast_slice(&scene.triangles),
+                )
+            };
+            let nodes = storage(&self.device, "BVH", bytemuck::cast_slice(&scene.nodes));
+            let emitters = storage(
+                &self.device,
+                "Emissive triangles",
+                bytemuck::cast_slice(&scene.emitters),
+            );
+            let environment_cdf = storage(
+                &self.device,
+                "HDR importance distribution",
+                bytemuck::cast_slice(&scene.environment_cdf),
+            );
+            let mut fuzz_values: Vec<[f32; 4]> =
+                fuzz_lut::LUT.iter().map(|v| four(*v, 0.)).collect();
+            fuzz_values.extend(
+                crate::openpbr::ENERGY_LUT
+                    .iter()
+                    .map(|v| [f32::from(*v), 0., 0., 0.]),
+            );
+            fuzz_values.resize(
+                fuzz_values.len() + pages.as_ref().map_or(0, |p| p.table_len()),
+                [0.; 4],
+            );
+            let fuzz_table = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("OpenPBR reference LUTs and scene page table"),
+                    contents: bytemuck::cast_slice(&fuzz_values),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                });
+            let materials = storage(
+                &self.device,
+                "Materials",
+                bytemuck::cast_slice(&scene.materials),
+            );
+            let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Camera and render state"),
+                size: std::mem::size_of::<Parameters>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let accumulation = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Tile radiance"),
+                size: pixels + photon_capacity + if paged { pixels } else { 0 },
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Tile readback"),
+                size: pixels.max(photon_readback),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let images = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Packed linear material and environment texels"),
+                size: pages
+                    .as_ref()
+                    .map_or(scene.image_bytes, |p| p.image_bytes()),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Trace scene"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: triangles.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: nodes.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: materials.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: images.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: accumulation.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: emitters.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: environment_cdf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: fuzz_table.as_entire_binding(),
+                    },
+                ],
+            });
+            (
+                uniform,
+                accumulation,
+                readback,
+                images,
+                triangles,
+                fuzz_table,
+                bind,
+            )
+        })?;
+        let (uniform, accumulation, readback, images, triangles, fuzz_table, bind) = resources;
+        let mut image_offset = 0;
+        for image in scene.images.iter().filter(|_| !paged) {
+            let uploaded = self.check(|| {
+                let count = image.texel_count();
+                for start in (0..count).step_by(64 * 1024) {
+                    if cancel.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let chunk = image.texels(start..(start + 64 * 1024).min(count));
+                    let pixels = pack_texels(&chunk);
+                    self.queue
+                        .write_buffer(&images, image_offset, bytemuck::cast_slice(&pixels));
+                    image_offset += chunk.len() as u64 * TEXEL_BYTES;
+                }
+                true
+            })?;
+            if !uploaded {
+                return Ok(());
+            }
+            self.wait(self.queue.submit([]))?;
+        }
+        let mut photon_state = [0; 4];
+        let mut photon_settings = [0.; 4];
+        let mut film_offset = 0;
+        if let Some((settings, guide)) = photon_config {
+            let pipeline = self.photon_pipeline(&layout)?;
+            let mut params = parameters(request, &scene, [0; 4], 0);
+            params.sampling[0] = frame_seed;
+            params.photon_settings = [settings.radius, settings.thickness, settings.guiding, 0.];
+            params.photon_guide = guide;
+            params.photon_state = [settings.count, 0, settings.depth, 0];
+            let mut photons = Vec::new();
+            for start in (0..settings.count).step_by(PHOTON_BATCH as usize) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let count = (settings.count - start).min(PHOTON_BATCH);
+                params.tile[0] = count;
+                params.photon_state[3] = start;
+                self.queue
+                    .write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+                self.check(|| {
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&pipeline);
+                        pass.set_bind_group(0, &bind, &[]);
+                        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+                    }
+                    self.queue.submit([encoder.finish()])
+                })
+                .and_then(|index| self.wait(index))?;
+                photons.extend(
+                    self.read_storage::<GpuPhoton>(&accumulation, &readback, 0, count as usize)?
+                        .into_iter()
+                        .filter(|photon| photon.normal_valid[3] == 1.),
+                );
+            }
+            photons.sort_unstable_by_key(|photon| photon.incoming_key[3] as u32);
+            if !photons.is_empty() {
+                self.queue
+                    .write_buffer(&accumulation, 0, bytemuck::cast_slice(&photons));
+                photon_state = [settings.count, photons.len() as u32, settings.depth, 0];
+                photon_settings = params.photon_settings;
+                film_offset = (photons.len() * std::mem::size_of::<GpuPhoton>()) as u64;
+            }
+        }
+        let mut last_preview = None;
+        let region = request.output_rect();
+        let full_pixels = (region.width * region.height) as u64;
+        for core in tiles {
+            let rendered = core.expanded(request.size, halo);
+            let [width, height] = rendered.size();
+            if let Some(pages) = &mut pages {
+                pages.reset(&self.queue, &fuzz_table);
+            }
+            let mut guides = None;
+            let mut sample = 0;
+            while sample < request.samples {
+                let until_flush = if custom_flush {
+                    flush_samples - sample % flush_samples
+                } else {
+                    lanes
+                };
+                let batch = lanes.min(until_flush).min(request.samples - sample);
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut params = parameters(
+                    request,
+                    &scene,
+                    [rendered.x, rendered.y, width, height],
+                    sample,
+                );
+                params.sampling[0] = frame_seed;
+                params.photon_state = photon_state;
+                params.photon_settings = photon_settings;
+                if let Some(pages) = &pages {
+                    params.sampling[2] = pages.texture_table_offset();
+                }
+                loop {
+                    self.queue
+                        .write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
+                    self.check(|| {
+                        let mut encoder =
+                            self.device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("Path sample"),
+                                });
+                        {
+                            let mut pass =
+                                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                    label: Some("Trace tile"),
+                                    timestamp_writes: None,
+                                });
+                            pass.set_pipeline(&pipeline);
+                            pass.set_bind_group(0, &bind, &[]);
+                            pass.dispatch_workgroups(
+                                (width as u32).div_ceil(8),
+                                (height as u32).div_ceil(8),
+                                batch,
+                            );
+                        }
+                        self.queue.submit([encoder.finish()])
+                    })
+                    .and_then(|index| self.wait(index))?;
+                    let Some(pages) = &mut pages else { break };
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let fault_count = width * height;
+                    let faults = self.read_storage::<FilmPixel>(
+                        &accumulation,
+                        &readback,
+                        (fault_count * size_of::<FilmPixel>()) as u64,
+                        fault_count,
+                    )?;
+                    if !self.check(|| {
+                        pages.load(
+                            &faults,
+                            &scene,
+                            &self.queue,
+                            &triangles,
+                            &images,
+                            &fuzz_table,
+                        )
+                    })?? {
+                        break;
+                    }
+                    params.sampling[3] = 1;
+                }
+                let previous_sample = sample;
+                sample += batch;
+                let batch_work = (core.width * core.height) as u64 * u64::from(batch);
+                let final_sample = sample == request.samples;
+                let flush = !custom_flush || sample % flush_samples == 0;
+                let previous_flush = if custom_flush {
+                    previous_sample / flush_samples * flush_samples
+                } else {
+                    previous_sample
+                };
+                let filter = (!request.full_render || final_sample)
+                    && request
+                        .denoise
+                        .update_between(previous_flush, sample, final_sample);
+                let publish_export_preview = request.full_render
+                    && flush
+                    && (custom_flush
+                        || last_preview
+                            .is_none_or(|last: Instant| last.elapsed() >= EXPORT_PREVIEW_INTERVAL));
+                let reached_milestone = (previous_sample + 1).next_power_of_two() <= sample;
+                let update_viewport = !request.full_render
+                    && (final_sample
+                        || flush
+                            && (custom_flush || style_halo == 0 || reached_milestone || filter));
+                if update_viewport || final_sample || publish_export_preview {
+                    let pixels = self.read_tile(
+                        &accumulation,
+                        &readback,
+                        film_offset,
+                        width * height,
+                        lanes as usize,
+                    )?;
+                    let film = Film::from_tile(request.size, rendered, sample, pixels);
+                    let finish_now = finish.active() && (update_viewport || final_sample);
+                    if guides.is_none() && (filter || finish_now) {
+                        guides = scene.guide_scene.as_ref().unwrap().guide_tile(
+                            &request.camera,
+                            &request.options,
+                            request.size,
+                            rendered,
+                            cancel,
+                        );
+                        if guides.is_none() {
+                            return Ok(());
+                        }
+                    }
+                    let apply_finish = |image| {
+                        if finish_now {
+                            crate::style_finish::from_guides(
+                                image,
+                                finish,
+                                request.size,
+                                rendered,
+                                guides.as_deref(),
+                                cancel,
+                            )
+                        } else {
+                            Some(image)
+                        }
+                    };
+                    let raw = if update_viewport || !filter {
+                        let Some(image) = apply_finish(film.image(&request.options)) else {
+                            return Ok(());
+                        };
+                        Some(image)
+                    } else {
+                        None
+                    };
+                    let filtered_pixels = if filter {
+                        let Some(pixels) = denoise::reconstruct_pixels(
+                            &film,
+                            guides.as_deref().unwrap(),
+                            request.denoise,
+                            cancel,
+                        ) else {
+                            return Ok(());
+                        };
+                        Some(pixels)
+                    } else {
+                        None
+                    };
+                    let filtered = if let Some(pixels) = &filtered_pixels {
+                        let Some(image) = apply_finish(film.image_from(
+                            film.size,
+                            pixels.iter().copied().enumerate(),
+                            &request.options,
+                        )) else {
+                            return Ok(());
+                        };
+                        Some(image)
+                    } else {
+                        None
+                    };
+                    let mut output = output.lock().unwrap();
+                    if final_sample && let Some(alpha) = output.alpha.as_deref_mut() {
+                        for y in core.y..core.y + core.height {
+                            for x in core.x..core.x + core.width {
+                                let index = (y - rendered.y) * width + x - rendered.x;
+                                alpha[y * request.size[0] + x] = film.alpha(index);
+                            }
+                        }
+                    }
+                    if final_sample && let Some(linear) = output.linear.as_deref_mut() {
+                        for y in core.y..core.y + core.height {
+                            for x in core.x..core.x + core.width {
+                                let index = (y - rendered.y) * width + x - rendered.x;
+                                let value = if request.denoise.passes
+                                    && let Some(pixels) = &filtered_pixels
+                                {
+                                    film.linear_from(index, pixels[index], &request.options)
+                                } else {
+                                    film.linear_pixel(index, &request.options)
+                                };
+                                linear[y * request.size[0] + x] = value;
+                            }
+                        }
+                    }
+                    if let Some(raw_image) = &mut output.raw_image {
+                        denoise::copy_core(raw_image, raw.as_ref().unwrap(), rendered, core);
+                    }
+                    denoise::copy_core(
+                        &mut output.image,
+                        filtered.as_ref().or(raw.as_ref()).unwrap(),
+                        rendered,
+                        core,
+                    );
+                    let update = if let Some(raw_image) = &output.raw_image {
+                        Some(RenderImages {
+                            raw: raw_image.clone(),
+                            filtered: filtered.map(|_| output.image.clone()),
+                        })
+                    } else if publish_export_preview
+                        || output.work + batch_work == full_pixels * u64::from(request.samples)
+                    {
+                        last_preview = Some(Instant::now());
+                        Some(RenderImages::raw(export_preview_region(
+                            &output.image,
+                            region,
+                        )))
+                    } else {
+                        None
+                    };
+                    output.work += batch_work;
+                    let samples = (output.work / full_pixels) as u32;
+                    (output.progress)(samples, update);
+                } else {
+                    let mut output = output.lock().unwrap();
+                    output.work += batch_work;
+                    let samples = (output.work / full_pixels) as u32;
+                    (output.progress)(samples, None);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn read_tile(
+        &self,
+        source: &wgpu::Buffer,
+        readback: &wgpu::Buffer,
+        offset: u64,
+        pixels: usize,
+        lanes: usize,
+    ) -> Result<Vec<FilmPixel>, String> {
+        let mut result =
+            self.read_storage::<FilmPixel>(source, readback, offset, pixels * lanes)?;
+        for pixel in &mut result {
+            for value in pixel
+                .beauty
+                .iter_mut()
+                .chain(&mut pixel.transmission)
+                .chain(&mut pixel.base_moments)
+            {
+                if !value.is_finite() {
+                    *value = 0.;
+                }
+            }
+        }
+        // Every invocation writes its own sample lane, so accumulation needs no atomics.
+        let (first, remaining) = result.split_at_mut(pixels);
+        for plane in remaining.chunks_exact(pixels) {
+            for (total, pixel) in first.iter_mut().zip(plane) {
+                for (sum, value) in total
+                    .beauty
+                    .iter_mut()
+                    .chain(&mut total.transmission)
+                    .chain(&mut total.base_moments)
+                    .zip(
+                        pixel
+                            .beauty
+                            .into_iter()
+                            .chain(pixel.transmission)
+                            .chain(pixel.base_moments),
+                    )
+                {
+                    *sum += value;
+                }
+            }
+        }
+        result.truncate(pixels);
+        Ok(result)
+    }
+
+    fn read_storage<T: Pod>(
+        &self,
+        source: &wgpu::Buffer,
+        readback: &wgpu::Buffer,
+        offset: u64,
+        count: usize,
+    ) -> Result<Vec<T>, String> {
+        let bytes = (count * std::mem::size_of::<T>()) as u64;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(source, offset, readback, 0, bytes);
+        let index = self.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(0..bytes)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        self.wait(index)?;
+        rx.recv_timeout(Duration::from_secs(1))
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let mapped = readback.slice(0..bytes).get_mapped_range();
+        let result = bytemuck::cast_slice::<u8, T>(&mapped).to_vec();
+        drop(mapped);
+        readback.unmap();
+        Ok(result)
+    }
+}
+fn parameters(
+    request: &crate::render_job::Request,
+    scene: &PackedScene<'_>,
+    tile: [usize; 4],
+    sample: u32,
+) -> Parameters {
+    let Camera {
+        yaw,
+        pitch,
+        roll,
+        distance,
+        pan,
+    } = request.camera;
+    let RenderOptions {
+        ortho,
+        transparent,
+        key,
+        fill,
+        ambient,
+        focal,
+        background,
+        environment_rotation,
+        environment_tint,
+        environment_background,
+        ..
+    } = request.options;
+    let transport = request.options.transport;
+    Parameters {
+        lobe_depth: [
+            transport.depth[0],
+            transport.depth[1],
+            transport.depth[2],
+            scene.light_groups,
+        ],
+        transport: [
+            transport.termination,
+            transport.gi_clamp,
+            transport.firefly_clamp,
+            transport.ray_epsilon,
+        ],
+        filter: [
+            transport.filter_width,
+            f32::from(u8::from(transport.alpha_shadows)),
+            f32::from(u8::from(request.options.environment_reflections)),
+            f32::from(u8::from(
+                transport.translucent_shadows && request.caustics.is_none(),
+            )),
+        ],
+        resolution: [
+            request.size[0] as u32,
+            request.size[1] as u32,
+            tile[0] as u32,
+            tile[1] as u32,
+        ],
+        tile: [tile[2] as u32, tile[3] as u32, sample, request.bounces],
+        scene: [
+            u32::from(request.denoise.active()),
+            scene.nodes.len() as u32,
+            scene.environment[0],
+            scene.environment[3],
+        ],
+        camera: [yaw, pitch, distance, focal],
+        pan: [
+            pan[0],
+            pan[1],
+            if ortho { 1. } else { 0. },
+            if transparent { 1. } else { 0. },
+        ],
+        light: [key, fill, ambient, roll],
+        key_direction: four(
+            request.options.directions()[0],
+            request.options.shadow_softness,
+        ),
+        fill_direction: four(request.options.directions()[1], 0.),
+        key_color: four(request.options.studio_colors[0], 0.),
+        fill_color: four(request.options.studio_colors[1], 0.),
+        rim_direction: four(request.options.directions()[2], request.options.rim),
+        rim_color: four(request.options.studio_colors[2], 0.),
+        background: [
+            background[0],
+            background[1],
+            background[2],
+            if environment_background { 1. } else { 0. },
+        ],
+        environment: [
+            environment_rotation,
+            environment_tint[0],
+            environment_tint[1],
+            environment_tint[2],
+        ],
+        atmosphere: [request.options.atmosphere, request.options.glass_softness],
+        volume: [
+            transport.volume.distance,
+            transport.volume.step,
+            transport.volume.light_samples as f32,
+            if transport.denoise_volume { 1. } else { 0. },
+        ],
+        sampling: [0, request.sampling.coherent_ratio.to_bits(), 0, 0],
+        photon_state: [0; 4],
+        photon_settings: [0.; 4],
+        photon_guide: [0.; 4],
+        shader_style: request.options.shader as u32,
+        toon_shadow_ambient: transport.toon_shadow_ambient,
+        shader_ramp: request.options.shader.ramp(),
+        paint_shadows: {
+            let [r, g, b] = request.options.painted_cinema.shadows;
+            [r, g, b, request.options.painted_cinema.pigment]
+        },
+        paint_highlights: {
+            let [r, g, b] = request.options.painted_cinema.highlights;
+            [
+                r,
+                g,
+                b,
+                request
+                    .options
+                    .paint_layers()
+                    .map_or(0., |paint| paint.pass as f32),
+            ]
+        },
+        paint_weights: {
+            let [key, fill, rim, ambient, mesh, specular, emission, other] = request
+                .options
+                .paint_layers()
+                .map_or([1.; 8], crate::shader_presets::PaintedCinema::weights);
+            [[key, fill, rim, ambient], [mesh, specular, emission, other]]
+        },
+        environment_axes: request.options.environment_axes.map(|axis| four(axis, 0.)),
+        optics: [
+            request.options.lens.unwrap_or_default()[0],
+            request.options.lens.unwrap_or_default()[1],
+            request.options.ground.unwrap_or_default(),
+            if request.options.ground.is_some() {
+                1.
+            } else {
+                0.
+            },
+        ],
+        environment_size: [
+            scene.environment[1],
+            scene.environment[2],
+            scene.emitter_count,
+            scene.environment_grid[0] | (scene.environment_grid[1] << 16),
+        ],
+    }
+}
+fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+fn pack_texels(pixels: &[[f32; 4]]) -> Vec<u16> {
+    pixels
+        .iter()
+        .flat_map(|p| p.map(|v| half::f16::from_f32(v.clamp(0., 65504.)).to_bits()))
+        .collect()
+}
+
+fn storage(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: if data.is_empty() { &[0u8; 16] } else { data },
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_uses_packaged_dxc_without_system_sdk_or_shader_debug_output() {
+        let descriptor = instance_descriptor();
+        assert_eq!(descriptor.backends, wgpu::Backends::DX12);
+        assert!(!descriptor.flags.contains(wgpu::InstanceFlags::DEBUG));
+        let wgpu::Dx12Compiler::DynamicDxc { dxc_path, .. } =
+            descriptor.backend_options.dx12.shader_compiler
+        else {
+            panic!("Windows must use the packaged DXC compiler");
+        };
+        let compiler = std::path::Path::new(&dxc_path);
+        assert_eq!(compiler.parent(), std::env::current_exe().unwrap().parent());
+        assert!(
+            compiler.is_file(),
+            "DXC runtime must be staged beside tests"
+        );
+        assert!(compiler.with_file_name("dxil.dll").is_file());
+    }
+    #[test]
+    fn shader_parses_and_validates_without_a_gpu() {
+        let module = naga::front::wgsl::parse_str(SHADER)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    #[test]
+    fn storage_layouts_match_wgsl_and_uv1_is_packed() {
+        assert_eq!(std::mem::size_of::<Parameters>(), 528);
+        assert_eq!(std::mem::size_of::<FilmPixel>(), 48);
+        assert_eq!(
+            std::mem::size_of::<GpuPhoton>(),
+            2 * std::mem::size_of::<FilmPixel>()
+        );
+        assert_eq!(std::mem::size_of::<GpuTriangle>(), 144);
+        assert_eq!(std::mem::size_of::<FlatNode>(), 32);
+        assert_eq!(std::mem::size_of::<GpuMaterial>(), 2016);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/TexturedTriangle.beaver");
+        let (mut doc, _) = Document::load(&path).unwrap();
+        let texture = doc.materials[0]["inputs"]["base_color"]["texture"].clone();
+        doc.materials[0]["inputs"]["specular_roughness_anisotropy"] =
+            serde_json::json!({"value": [0.5, 0.5, 0.5], "texture": texture});
+        let assets = SceneAssets::new(&doc);
+        assert!(assets.warnings.is_empty(), "{:?}", assets.warnings);
+        let packed = PackedScene::new(
+            &doc,
+            &assets,
+            Some(IMAGE_BUDGET),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(packed.triangles[0].uv0[2..], [0.25, 0.75]);
+        assert_eq!((packed.materials[0].maps[0].info[3] >> 8) & 1, 1);
+        assert_eq!(packed.environment[3], 1);
+        assert!(packed.environment[0] > 0);
+        assert!(packed.materials[0].maps[0].info[1] > 0);
+        assert_eq!(packed.materials[0].maps[1].info[1], 0);
+        assert_eq!(packed.materials[0].surface[3], 0.5);
+        assert_eq!(
+            packed.materials[0].maps[25].info,
+            packed.materials[0].maps[0].info
+        );
+    }
+    #[test]
+    fn texture_budget_fits_mixed_dimensions_without_changing_sources() {
+        use base64::Engine;
+        let mut doc = Document::sphere();
+        doc.materials=(0..130).map(|i| {
+            let (w,h)=if i%2==0 {(1024,1)} else {(1,1024)};
+            let image=image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w,h,image::Rgba([i as u8,100,200,255])));
+            let mut bytes=std::io::Cursor::new(Vec::new());image.write_to(&mut bytes,image::ImageFormat::Png).unwrap();
+            let mut m=crate::document::material("budget",[1.;3],0.,0.5);
+            m["inputs"]["base_color"]=serde_json::json!({"value":[1,1,1],"texture":{"data":base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),"filename":"test.png","colorSpace":"linear","channel":4}});m
+        }).collect();
+        let assets = SceneAssets::new(&doc);
+        let packed = PackedScene::new(
+            &doc,
+            &assets,
+            Some(IMAGE_BUDGET),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(packed.images.len(), 130);
+        assert_eq!(packed.image_bytes, 130 * 1024 * TEXEL_BYTES);
+        for (index, material) in packed.materials.iter().enumerate() {
+            let info = material.maps[0].info;
+            assert_eq!(info[0], index as u32 * 1024);
+            assert_eq!(
+                [info[1], info[2]],
+                if index % 2 == 0 { [1024, 1] } else { [1, 1024] }
+            );
+        }
+        let budget = packed.image_bytes / 2;
+        let reduced = PackedScene::new(&doc, &assets, Some(budget), false, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reduced.image_bytes, budget);
+        let last = reduced.materials.last().unwrap().maps[0].info;
+        assert_eq!(&last[..3], &[129 * 512, 1, 512]);
+        assert_eq!(
+            assets.materials[0]
+                .get("base_color")
+                .unwrap()
+                .gpu_binding()
+                .0
+                .width,
+            1024
+        );
+    }
+    #[test]
+    fn scene_limits_trigger_a_recoverable_error() {
+        let doc = Document::sphere();
+        let assets = SceneAssets::new(&doc);
+        let packed = PackedScene::new(
+            &doc,
+            &assets,
+            Some(IMAGE_BUDGET),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        let limits = wgpu::Limits {
+            max_storage_buffer_binding_size: 16,
+            ..Default::default()
+        };
+        assert!(
+            packed
+                .check_limits(&limits, false)
+                .unwrap_err()
+                .contains("Scene buffer")
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_tests;
+
+/// Request capacities the selected adapter actually exposes, rather than the
+/// portable 128 MiB baseline. This does not allocate those capacities upfront.
+pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let supported = adapter.limits();
+    let baseline = if adapter.get_info().backend == wgpu::Backend::Gl {
+        wgpu::Limits::downlevel_webgl2_defaults()
+    } else {
+        wgpu::Limits::default()
+    };
+    wgpu::Limits {
+        max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
+        max_buffer_size: supported.max_buffer_size,
+        max_texture_array_layers: supported.max_texture_array_layers,
+        max_texture_dimension_2d: supported.max_texture_dimension_2d.min(8192),
+        ..baseline
+    }
+}

@@ -1,0 +1,32 @@
+# Build products and downloaded runtimes
+/dist/
+/target/
+/rust/target/
+/rust/.runtime/
+*.dSYM/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local tools, history backups, and development reference images
+/.local-backup/
+/.idea/
+/.vscode/
+/Claude outputs/
+/Goal/
+*.log
+
+# Local credentials and environment settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini

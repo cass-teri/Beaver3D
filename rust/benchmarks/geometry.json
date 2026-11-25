@@ -1,0 +1,124 @@
+{
+  "timestampUtc": "2026-11-17T01:43:12.441658+00:00",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpu": "Apple M5",
+  "method": "Release build, fresh process per count; five orbit views at 800x600, median/worst raster times; CPU BVH preparation; one 256x256 sample, four bounces. One untextured torus/material. No USD import or GPU timing. RSS includes source geometry and prepared CPU trace scene.",
+  "results": [
+    {
+      "build": "release",
+      "cpuOneSampleFourBouncesMs": 16.409333,
+      "cpuSampleSize": [
+        256,
+        256
+      ],
+      "cpuScenePrepareMs": 12.980625000000002,
+      "generationMs": 2.388375,
+      "geometryMiB": 12.95751953125,
+      "materialCount": 1,
+      "rasterMedianFps": 67.78933488019557,
+      "rasterMedianMs": 14.751583,
+      "rasterSize": [
+        800,
+        600
+      ],
+      "rasterWorstMs": 16.666083,
+      "requestedTriangles": 100000,
+      "textureCount": 0,
+      "triangles": 99904,
+      "peakRssMiB": 41.390625
+    },
+    {
+      "build": "release",
+      "cpuOneSampleFourBouncesMs": 21.524834,
+      "cpuSampleSize": [
+        256,
+        256
+      ],
+      "cpuScenePrepareMs": 87.719667,
+      "generationMs": 10.912082999999999,
+      "geometryMiB": 64.849853515625,
+      "materialCount": 1,
+      "rasterMedianFps": 18.102605786831028,
+      "rasterMedianMs": 55.240666,
+      "rasterSize": [
+        800,
+        600
+      ],
+      "rasterWorstMs": 73.999917,
+      "requestedTriangles": 500000,
+      "textureCount": 0,
+      "triangles": 500000,
+      "peakRssMiB": 161.015625
+    },
+    {
+      "build": "release",
+      "cpuOneSampleFourBouncesMs": 24.217916,
+      "cpuSampleSize": [
+        256,
+        256
+      ],
+      "cpuScenePrepareMs": 152.07479199999997,
+      "generationMs": 21.215042,
+      "geometryMiB": 129.66053771972656,
+      "materialCount": 1,
+      "rasterMedianFps": 9.631147098898166,
+      "rasterMedianMs": 103.829792,
+      "rasterSize": [
+        800,
+        600
+      ],
+      "rasterWorstMs": 105.38625,
+      "requestedTriangles": 1000000,
+      "textureCount": 0,
+      "triangles": 999698,
+      "peakRssMiB": 310.5
+    },
+    {
+      "build": "release",
+      "cpuOneSampleFourBouncesMs": 27.952583999999998,
+      "cpuSampleSize": [
+        256,
+        256
+      ],
+      "cpuScenePrepareMs": 321.838125,
+      "generationMs": 41.924542,
+      "geometryMiB": 259.3994140625,
+      "materialCount": 1,
+      "rasterMedianFps": 4.9340512733187705,
+      "rasterMedianMs": 202.673208,
+      "rasterSize": [
+        800,
+        600
+      ],
+      "rasterWorstMs": 205.952791,
+      "requestedTriangles": 2000000,
+      "textureCount": 0,
+      "triangles": 2000000,
+      "peakRssMiB": 609.59375
+    },
+    {
+      "build": "release",
+      "cpuOneSampleFourBouncesMs": 38.126792,
+      "cpuSampleSize": [
+        256,
+        256
+      ],
+      "cpuScenePrepareMs": 893.190875,
+      "generationMs": 121.050375,
+      "geometryMiB": 648.3846588134766,
+      "materialCount": 1,
+      "rasterMedianFps": 2.0835456639993755,
+      "rasterMedianMs": 479.951084,
+      "rasterSize": [
+        800,
+        600
+      ],
+      "rasterWorstMs": 500.760167,
+      "requestedTriangles": 5000000,
+      "textureCount": 0,
+      "triangles": 4999122,
+      "peakRssMiB": 1572.640625
+    }
+  ]
+}

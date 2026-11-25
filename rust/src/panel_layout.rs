@@ -1,0 +1,417 @@
+use super::*;
+use panel_icons::Icon;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Panel {
+    Asset,
+    Scene,
+    Project,
+    Camera,
+    Lighting,
+    Material,
+    Renderer,
+    Output,
+    Presets,
+}
+
+impl Panel {
+    const ALL: [Self; 9] = [
+        Self::Project,
+        Self::Asset,
+        Self::Scene,
+        Self::Camera,
+        Self::Lighting,
+        Self::Material,
+        Self::Renderer,
+        Self::Output,
+        Self::Presets,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Asset => "Asset",
+            Self::Scene => "Scene",
+            Self::Project => "Project",
+            Self::Camera => "Camera",
+            Self::Lighting => "Lighting",
+            Self::Material => "Material",
+            Self::Renderer => "Renderer",
+            Self::Output => "Output",
+            Self::Presets => "Presets",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Asset => Icon::Asset,
+            Self::Scene => Icon::Scene,
+            Self::Project => Icon::Project,
+            Self::Camera => Icon::Camera,
+            Self::Lighting => Icon::Lighting,
+            Self::Material => Icon::Material,
+            Self::Renderer => Icon::Presets,
+            Self::Output => Icon::Output,
+            Self::Presets => Icon::Presets,
+        }
+    }
+
+    fn default_side(self) -> Side {
+        match self {
+            Self::Asset | Self::Scene | Self::Project => Side::Left,
+            _ => Side::Right,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Side {
+    Left,
+    Right,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct PanelLayout {
+    left: Vec<Panel>,
+    right: Vec<Panel>,
+    #[serde(skip)]
+    floating: Vec<Panel>,
+}
+
+impl Default for PanelLayout {
+    fn default() -> Self {
+        Self {
+            left: Panel::ALL
+                .into_iter()
+                .filter(|panel| panel.default_side() == Side::Left)
+                .collect(),
+            right: Panel::ALL
+                .into_iter()
+                .filter(|panel| panel.default_side() == Side::Right)
+                .collect(),
+            floating: Vec::new(),
+        }
+    }
+}
+
+impl PanelLayout {
+    pub(crate) fn load(preferences: &preferences::Preferences) -> Self {
+        preferences
+            .value("panelLayout")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Self>(value).ok())
+            .map(Self::migrate)
+            .filter(|layout| {
+                let panels = layout.left.iter().chain(&layout.right);
+                panels.clone().count() == Panel::ALL.len()
+                    && Panel::ALL
+                        .iter()
+                        .all(|panel| panels.clone().any(|item| item == panel))
+            })
+            .unwrap_or_default()
+    }
+
+    fn migrate(mut self) -> Self {
+        if self.left == [Panel::Asset, Panel::Scene, Panel::Project] {
+            self.left.rotate_right(1);
+        }
+        if self.left.contains(&Panel::Renderer) || self.right.contains(&Panel::Renderer) {
+            return self;
+        }
+        for panels in [&mut self.left, &mut self.right] {
+            if let Some(index) = panels.iter().position(|&panel| panel == Panel::Material) {
+                panels.insert(index + 1, Panel::Renderer);
+                break;
+            }
+        }
+        self
+    }
+
+    fn remove(&mut self, panel: Panel) {
+        self.left.retain(|&item| item != panel);
+        self.right.retain(|&item| item != panel);
+        self.floating.retain(|&item| item != panel);
+    }
+
+    fn dock(&mut self, panel: Panel, side: Side, before: Option<Panel>) {
+        if before == Some(panel) {
+            return;
+        }
+        self.remove(panel);
+        let panels = match side {
+            Side::Left => &mut self.left,
+            Side::Right => &mut self.right,
+        };
+        let index = before
+            .and_then(|target| panels.iter().position(|&p| p == target))
+            .unwrap_or(panels.len());
+        panels.insert(index, panel);
+    }
+
+    fn saved(&self) -> Value {
+        let mut saved = Self {
+            left: self.left.clone(),
+            right: self.right.clone(),
+            floating: Vec::new(),
+        };
+        for &panel in &self.floating {
+            saved.dock(panel, panel.default_side(), None);
+        }
+        json!(saved)
+    }
+}
+
+impl BeaverApp {
+    fn dock_panel(&mut self, panel: Panel, side: Side, before: Option<Panel>) {
+        self.panel_layout.dock(panel, side, before);
+        self.remember_preference("panelLayout", self.panel_layout.saved());
+    }
+
+    fn float_panel(&mut self, panel: Panel) {
+        self.panel_layout.remove(panel);
+        self.panel_layout.floating.push(panel);
+        self.remember_preference("panelLayout", self.panel_layout.saved());
+    }
+
+    pub(crate) fn panels_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(panel_icons::Icon::Menu.symbol(), |ui| {
+            for panel in Panel::ALL {
+                ui.menu_button(panel.title(), |ui| self.panel_actions(ui, panel));
+            }
+            if ui.button("Reset layout").clicked() {
+                self.panel_layout = PanelLayout::default();
+                self.remember_preference("panelLayout", self.panel_layout.saved());
+                ui.close();
+            }
+        })
+        .response
+        .on_hover_text("Panels");
+    }
+
+    fn panel_actions(&mut self, ui: &mut egui::Ui, panel: Panel) {
+        for (label, side) in [("Dock left", Side::Left), ("Dock right", Side::Right)] {
+            if ui.button(label).clicked() {
+                self.dock_panel(panel, side, None);
+                ui.close();
+            }
+        }
+        if !self.panel_layout.floating.contains(&panel) && ui.button("Float").clicked() {
+            self.float_panel(panel);
+            ui.close();
+        }
+    }
+
+    pub(crate) fn panel_docks(&mut self, ctx: &egui::Context) {
+        for (side, panels, width) in [
+            (Side::Left, self.panel_layout.left.clone(), 242.),
+            (Side::Right, self.panel_layout.right.clone(), 300.),
+        ] {
+            let dragging = egui::DragAndDrop::has_payload_of_type::<Panel>(ctx);
+            if panels.is_empty() && !dragging {
+                continue;
+            }
+            let dock = match side {
+                Side::Left => egui::SidePanel::left("studio-left"),
+                Side::Right => egui::SidePanel::right("studio-right"),
+            };
+            dock.default_width(width)
+                .width_range(200.0..=420.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .id_salt(side)
+                        .show(ui, |ui| {
+                            for panel in panels {
+                                self.docked_panel(ui, panel, side);
+                            }
+                            if dragging {
+                                let (_, response) = ui.dnd_drop_zone::<Panel, _>(
+                                    egui::Frame::group(ui.style()),
+                                    |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.weak("Drop panel here");
+                                    },
+                                );
+                                if let Some(panel) = response {
+                                    self.dock_panel(*panel, side, None);
+                                }
+                            }
+                        });
+                });
+        }
+        for panel in self.panel_layout.floating.clone() {
+            let open = ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of(("floating-panel", panel)),
+                egui::ViewportBuilder::default()
+                    .with_title(panel.title())
+                    .with_inner_size([330., 480.])
+                    .with_min_inner_size([260., 180.]),
+                |ctx, class| {
+                    if class == egui::ViewportClass::Embedded {
+                        let mut open = true;
+                        egui::Window::new(panel.title())
+                            .id(egui::Id::new(("floating-panel", panel)))
+                            .open(&mut open)
+                            .show(ctx, |ui| self.floating_panel_contents(ui, panel));
+                        open
+                    } else {
+                        egui::CentralPanel::default()
+                            .show(ctx, |ui| self.floating_panel_contents(ui, panel));
+                        !ctx.input(|input| input.viewport().close_requested())
+                    }
+                },
+            );
+            if !open && self.panel_layout.floating.contains(&panel) {
+                self.dock_panel(panel, panel.default_side(), None);
+            }
+        }
+    }
+
+    fn floating_panel_contents(&mut self, ui: &mut egui::Ui, panel: Panel) {
+        controls::menu(ui, "Dock", |ui| self.panel_actions(ui, panel));
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.panel_contents(ui, panel));
+    }
+
+    fn docked_panel(&mut self, ui: &mut egui::Ui, panel: Panel, side: Side) {
+        let id = ui.make_persistent_id(("studio-panel-open", panel));
+        let mut open = ui
+            .data_mut(|data| data.get_persisted::<bool>(id))
+            .unwrap_or(matches!(panel, Panel::Scene | Panel::Material));
+        if self.reveal_panel == Some(panel) {
+            open = true;
+            self.reveal_panel = None;
+        }
+        let header = ui
+            .horizontal(|ui| {
+                controls::tint(ui, panel.tone());
+                let tint = if open {
+                    Color32::WHITE
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let label = panel.icon().label(ui, panel.title(), tint);
+                let menu_width =
+                    16. + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+                let response = ui.add(
+                    egui::Button::new(label)
+                        .selected(open)
+                        .sense(egui::Sense::click_and_drag())
+                        .min_size(egui::vec2((ui.available_width() - menu_width).max(0.), 24.)),
+                );
+                response.dnd_set_drag_payload(panel);
+                if response.clicked() {
+                    open = !open;
+                }
+                ui.menu_button(Icon::Menu.symbol(), |ui| self.panel_actions(ui, panel))
+                    .response
+                    .on_hover_text("Panel options");
+                response
+            })
+            .inner;
+        if let Some(source) = header.dnd_release_payload::<Panel>() {
+            self.dock_panel(*source, side, Some(panel));
+        }
+        ui.data_mut(|data| data.insert_persisted(id, open));
+        if open {
+            ui.push_id(panel, |ui| self.panel_contents(ui, panel));
+            ui.add_space(8.);
+        }
+    }
+
+    fn panel_contents(&mut self, ui: &mut egui::Ui, panel: Panel) {
+        ui.set_min_width(ui.available_width());
+        controls::tint(ui, panel.tone());
+        match panel {
+            Panel::Asset => self.asset_panel(ui),
+            Panel::Scene => self.models_panel(ui),
+            Panel::Project => self.project_menu(ui),
+            Panel::Camera => self.camera_panel(ui),
+            Panel::Lighting => self.lighting_panel(ui),
+            Panel::Material => {
+                self.material_slots(ui);
+                ui.separator();
+                ui.add_enabled_ui(!self.import_in_progress(), |ui| self.material_panel(ui));
+            }
+            Panel::Renderer => self.renderer_panel(ui),
+            Panel::Output => self.output_panel(ui),
+            Panel::Presets => self.studio_preset_menu(ui),
+        }
+    }
+}
+
+impl Panel {
+    fn tone(self) -> Color32 {
+        match self {
+            Self::Asset | Self::Scene | Self::Camera => controls::SCENE,
+            Self::Project | Self::Presets => controls::BEAVER,
+            Self::Lighting => controls::LIGHTING,
+            Self::Material => controls::MATERIAL,
+            Self::Renderer | Self::Output => controls::OUTPUT,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inserts_renderer_in_legacy_layout_without_resetting_custom_docks() {
+        let mut layout = PanelLayout::default();
+        layout.remove(Panel::Renderer);
+        layout.dock(Panel::Lighting, Side::Left, Some(Panel::Scene));
+        let left = layout.left.clone();
+        let migrated = layout.migrate();
+        assert_eq!(migrated.left, left);
+        assert_eq!(
+            migrated.right,
+            [
+                Panel::Camera,
+                Panel::Material,
+                Panel::Renderer,
+                Panel::Output,
+                Panel::Presets
+            ]
+        );
+        let migrated_again = migrated.migrate();
+        assert_eq!(
+            migrated_again
+                .right
+                .iter()
+                .filter(|&&p| p == Panel::Renderer)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn moves_project_to_top_in_the_previous_default_left_dock() {
+        let mut layout = PanelLayout::default();
+        assert_eq!(layout.left, [Panel::Project, Panel::Asset, Panel::Scene]);
+        layout.left = vec![Panel::Asset, Panel::Scene, Panel::Project];
+        let right = layout.right.clone();
+        let migrated = layout.migrate();
+        assert_eq!(migrated.left, PanelLayout::default().left);
+        assert_eq!(migrated.right, right);
+    }
+
+    #[test]
+    fn reorders_panels_and_returns_floating_windows_to_default_docks_on_reload() {
+        let mut layout = PanelLayout::default();
+        layout.dock(Panel::Output, Side::Left, Some(Panel::Scene));
+        assert_eq!(
+            layout.left,
+            [Panel::Project, Panel::Asset, Panel::Output, Panel::Scene]
+        );
+        layout.remove(Panel::Lighting);
+        layout.floating.push(Panel::Lighting);
+        let saved: PanelLayout = serde_json::from_value(layout.saved()).unwrap();
+        assert_eq!(saved.left, layout.left);
+        assert_eq!(saved.right.last(), Some(&Panel::Lighting));
+        assert!(saved.floating.is_empty());
+    }
+}
