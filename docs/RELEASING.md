@@ -58,16 +58,29 @@ For each target:
 | Target | Packaging requirements |
 | --- | --- |
 | macOS | Run `sh rust/build-macos.sh`. It places project and bundled-asset notices in `Contents/Resources` and bundles the provisioned Python/OpenUSD tree with package license metadata. Add the collected Rust dependency notices to the distribution. Verify the macOS deployment target: the legacy converter is built for macOS 14 while the bundle currently declares 11.0; resolve and test the supported minimum before advertising compatibility. Use developer signing/notarization for public app binaries. |
-| Windows | Run the pinned DXC setup before `cargo build --release --locked --manifest-path rust/Cargo.toml`. Ship `beaver3d-rust.exe`, `dxcompiler.dll`, `dxil.dll`, and `dxc-licenses/` together, plus all project and dependency notices. USD import also needs a provisioned runtime or `BEAVER_USD_PYTHON`; a standalone installer/runtime bundle remains pending. |
+| Windows | Run `./rust/build-windows.ps1` in PowerShell with Visual Studio C++ Build Tools, Rust MSVC, Python 3.11+, and Inno Setup 7 installed. It provisions pinned DXC and Python/OpenUSD, builds the explicit x64 target, collects dependency notices, and compiles a per-user installer with the app-local Microsoft C++ runtime. It writes the installer and SHA-256 checksum to `dist/`. Verify installation, import/render/export, and uninstallation before publishing. Public signing remains pending. |
 | Linux | Build on a documented distribution and report its graphics and native library requirements. Ship project and dependency notices. USD import needs the local runtime or `BEAVER_USD_PYTHON`; a standalone installer/runtime bundle remains pending. |
 
 Do not attach an entire `target/`, `.runtime/`, or `dist/` tree without reviewing its contents. The macOS packager retains old runtime directories during replacement to protect running apps; use a clean staging directory for distributable builds so previous runtimes are not shipped. Keep Python's license files and installed package license metadata with any redistributed runtime. Review DXC's included release notes for its component licenses.
 
 Create archives from clean staging directories, verify that each archive contains its runtime companions and notices, and produce SHA-256 checksums. Test extracted packages on machines without the development toolchain before describing them as standalone builds.
 
+## Windows installer
+
+`rust/build-windows.ps1` accepts `-InnoCompiler C:/path/to/ISCC.exe` or the `BEAVER_INNO_COMPILER` environment variable. It also detects a project-local compiler at `rust/.runtime/inno/ISCC.exe`. `-SkipBuild` packages the existing `rust/target/x86_64-pc-windows-msvc/release/` output; use it only after building the intended source revision. Packaging refuses to overwrite an existing installer. Preserve previous release artifacts elsewhere before packaging the same version again.
+
+Each invocation creates a new staging directory under `rust/target/windows-package/`. Only the selected managed Python prefix is copied; the runtime cache, bootstrap tools, older Python installations, and DXC download archives are excluded. Python package license metadata remains in the runtime. `build-info.json` records the source commit, whether the checkout had uncommitted changes, runtime provenance, and payload hashes.
+
+The Rust dependency inventory is generated with locked Cargo metadata for the Windows target and includes build and test dependencies. License, copyright, and notice files are copied from the resolved Cargo sources. Crates that omit separate license files use the revision-specific notices in `rust/licenses/rust-supplemental/`; `sources.json` records upstream URLs and hashes. After dependency updates, run `python rust/tools/collect_rust_notices.py` to refresh these supplemental notices, review them, and commit them. Packaging stops when a resolved dependency has no notice texts.
+
+The installer does not change file associations or install system-wide prerequisites. It offers an optional desktop shortcut, adds a Start menu entry, and registers an uninstaller. User projects are not part of its uninstall file list. Run `./rust/tools/test_windows_installer.ps1 -Installer ./dist/Beaver3D-0.10.1-windows-x64-setup.exe` to verify installed file hashes, runtime imports, application USD imports, and uninstallation. It refuses to replace an existing registered installation; use a separate Windows account in that case. Also test the package on a clean Windows x64 machine; local installation on a development machine does not establish compatibility elsewhere.
+
+`.github/workflows/windows-release.yml` builds and uploads installer artifacts on manual dispatch. It does not publish a GitHub Release. macOS and Linux releases can be built on their respective GitHub-hosted runners without owning those machines; those packaging jobs and native hardware validation remain separate work.
+
 ## Current preparation status
 
 - Project license, contributor/security documentation, templates, and source CI configuration are prepared.
 - Project and bundled-asset notices are included in macOS packaging.
-- Builds, tests, native GPU checks, signing, binary dependency inventories, and binary package verification remain release tasks for the maintainer.
+- A local Windows x64 preview installer is prepared with bundled runtimes and dependency notices; see [its release notes](releases/0.10.1-windows-preview.md) for actual verification and remaining limitations.
+- macOS/Linux packaging validation, Windows clean-machine testing, signing, and public release publication remain pending.
 - Pushing source, creating a tag, changing GitHub settings, and publishing a GitHub Release are separate actions.

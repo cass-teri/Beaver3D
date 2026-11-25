@@ -75,7 +75,15 @@ To build and package the macOS app, run from the repository root:
 sh rust/build-macos.sh
 ```
 
-The app is written to `dist/Beaver3D.app`. Local builds use ad-hoc signing; public macOS binaries need an appropriate signing and notarization process. Windows builds need the staged DXC DLLs and their license directory beside the executable. Windows and Linux standalone installers are not supplied yet.
+The app is written to `dist/Beaver3D.app`. Local builds use ad-hoc signing; public macOS binaries need an appropriate signing and notarization process.
+
+To build the Windows x64 installer, install [Inno Setup 7](https://jrsoftware.org/inno-setup/downloads), then run from PowerShell:
+
+```powershell
+./rust/build-windows.ps1
+```
+
+This produces `dist/Beaver3D-0.10.1-windows-x64-setup.exe` and a SHA-256 checksum. The installer includes DXC, a local Python/OpenUSD/OpenColorIO runtime, the Microsoft C++ runtime, presets, and dependency notices. It installs for the current user without administrator access. The first preview is unsigned and still needs clean-machine GPU verification. See [the release guide](docs/RELEASING.md) for packaging and validation details. Linux packaging remains pending.
 
 ## Getting started
 

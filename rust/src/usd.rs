@@ -323,16 +323,22 @@ fn export_spp(
     }
 }
 
+fn bundled_python(exe: &Path) -> Option<PathBuf> {
+    let directory = exe.parent()?;
+    [
+        directory.join("runtime/python/python.exe"),
+        directory.join("../Resources/OpenUSD/python/bin/python3"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
 pub(crate) fn python() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("BEAVER_USD_PYTHON") {
         return Ok(p.into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let resources = exe
-        .parent()
-        .unwrap()
-        .join("../Resources/OpenUSD/python/bin/python3");
-    if resources.exists() {
+    if let Some(resources) = bundled_python(&exe) {
         return Ok(resources);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".runtime");
@@ -345,7 +351,7 @@ pub(crate) fn python() -> Result<PathBuf, String> {
             }
         }
     }
-    Err("OpenUSD runtime missing. Run python3 rust/tools/setup_usd_runtime.py, or set BEAVER_USD_PYTHON to a Python with usd-core and Pillow installed.".into())
+    Err("OpenUSD runtime missing. Reinstall the complete Beaver3D package. For source builds, run python rust/tools/setup_usd_runtime.py, or set BEAVER_USD_PYTHON to a Python with the packages in rust/tools/requirements-usd.txt installed.".into())
 }
 #[cfg(test)]
 pub(crate) fn import_request(
@@ -586,6 +592,34 @@ pub(crate) fn load_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bundled_python_follows_relocated_application() {
+        let stage = tempfile::tempdir().unwrap();
+        let directory = stage.path().join("Installed App With Spaces");
+        let executable = directory.join("Beaver3D.exe");
+        assert!(bundled_python(&executable).is_none());
+        let runtime = directory.join("runtime/python/python.exe");
+        fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        fs::write(&runtime, []).unwrap();
+        assert_eq!(bundled_python(&executable), Some(runtime));
+    }
+
+    #[test]
+    fn bundled_python_keeps_macos_bundle_layout() {
+        let stage = tempfile::tempdir().unwrap();
+        let executable = stage.path().join("Contents/MacOS/Beaver3D");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let runtime = stage
+            .path()
+            .join("Contents/Resources/OpenUSD/python/bin/python3");
+        fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        fs::write(&runtime, []).unwrap();
+        assert_eq!(
+            bundled_python(&executable).unwrap().canonicalize().unwrap(),
+            runtime.canonicalize().unwrap()
+        );
+    }
+
     #[test]
     fn steam_library_locations() {
         let paths = steam_library_paths(

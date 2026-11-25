@@ -36,9 +36,11 @@ The adapted numeric table is distributed under the same CC BY-SA 4.0 license. Be
 
 Windows builds use Microsoft DXC v1.8.2505.1, downloaded by `rust/tools/setup_dxc_runtime.py` with a pinned archive checksum. DXC is not vendored in this source tree. Distribute its `dxcompiler.dll`, `dxil.dll`, and complete `dxc-licenses/` directory together; the included release notes identify component-specific licenses.
 
-The optional OpenUSD runtime includes CPython, OpenUSD, OpenColorIO, NumPy, Pillow, PyPNG, and their dependencies. Runtime setup retains the packages' license metadata, and macOS packaging copies the runtime tree. Retain that metadata and the Python distribution's license files in binary packages.
+The bundled OpenUSD runtime includes CPython, OpenUSD, OpenColorIO, NumPy, Pillow, PyPNG, and their dependencies. Runtime setup retains the packages' license metadata; macOS and Windows packaging copy the selected runtime tree. Retain that metadata and the Python distribution's license files in binary packages.
 
-Rust crates and their dependencies are recorded in `rust/Cargo.lock`. Each retains its own package license and copyright notices. This document identifies the directly bundled assets and reference implementations; it is not a complete inventory of every transitive Rust or Python dependency. Before distributing binaries, collect the applicable license texts and notices from the exact resolved dependencies, as described in [RELEASING.md](docs/RELEASING.md).
+The Windows installer includes app-local Microsoft Visual C++ runtime DLLs from the Visual Studio redistributable directory, with the accompanying redistributable information in `licenses/Microsoft-VisualStudio-Redist.txt`.
+
+Rust crates and their dependencies are recorded in `rust/Cargo.lock`. Each retains its own package license and copyright notices. The Windows packager generates `licenses/rust/inventory.json` and collects notice texts from the exact resolved Cargo sources, supplemented with revision-specific upstream notices from `rust/licenses/rust-supplemental/`. This document identifies the directly bundled assets and reference implementations; it is not a complete inventory of every transitive Rust or Python dependency. Before distributing binaries, collect the applicable license texts and notices from the exact resolved dependencies, as described in [RELEASING.md](docs/RELEASING.md).
 
 ## Sample scenes and external applications
 

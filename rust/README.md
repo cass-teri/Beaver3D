@@ -95,6 +95,8 @@ disabled to keep DXC optimization enabled; API validation remains available.
 The runtime is pinned and downloaded only by the setup command below, with an
 explicit SHA-256 check. The build itself works offline after setup.
 
+For the Windows x64 preview installer, run `./rust/build-windows.ps1` from the repository root with Inno Setup 7 installed. It bundles DXC and a relocatable Python/OpenUSD/OpenColorIO runtime, presets, Microsoft C++ runtime DLLs, and dependency notices. The installer and checksum are written to `dist/`; see [the release guide](../docs/RELEASING.md).
+
 The material-model, texture-decoding, USD importer, and static GPU checks pass.
 Native pipeline compilation is checked without dispatching work. Vulkan remains
 unverified: its compile-only check was stopped after reaching roughly 20 GB of

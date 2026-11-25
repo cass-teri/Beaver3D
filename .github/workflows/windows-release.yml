@@ -1,0 +1,52 @@
+name: Windows installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Provision signed installer compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force rust/.runtime/downloads | Out-Null
+          $download = Join-Path $PWD 'rust/.runtime/downloads/innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $download
+          $signature = Get-AuthenticodeSignature -LiteralPath $download
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*Pyrsys B.V.*') { throw 'Inno Setup signature verification failed.' }
+          $destination = Join-Path $PWD 'rust/.runtime/inno'
+          $process = Start-Process $download -ArgumentList @('/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',('/DIR="' + $destination + '"')) -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Inno Setup provisioning failed.' }
+      - name: Build installer and checksum
+        shell: pwsh
+        run: ./rust/build-windows.ps1
+      - name: Run enabled release tests
+        shell: pwsh
+        run: |
+          cargo test --release --locked --target x86_64-pc-windows-msvc --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Release tests failed.' }
+      - name: Verify installed payload, USD imports, and uninstallation
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist/*-windows-x64-setup.exe | Select-Object -First 1
+          ./rust/tools/test_windows_installer.ps1 -Installer $installer.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Beaver3D-windows-x64-installer
+          path: |
+            dist/*-windows-x64-setup.exe
+            dist/*-windows-x64-setup.exe.sha256
+          if-no-files-found: error
