@@ -6,6 +6,10 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 
 - GPU final renders no longer stop to publish a progress preview at every tile flush. Previews follow the 250 ms export interval whatever "Samples per tile flush" is set to. With the OpenPBR Playground preset (flush 16, 4096 samples, 2048 px) this removes 3,072 synchronous tile readbacks and display conversions per render.
 - At the default flush, CPU and GPU viewport updates wait at least four times as long as the previous update took, keeping preview work to about a fifth of render time. Custom flush intervals, power-of-two milestones and denoiser updates keep their cadence.
+- The GPU tracer samples each material map once per shading point instead of twice.
+- GPU direct lighting shades a sampled emitter only after its shadow ray reaches it, and skips shadow rays whose BSDF and light contribution is zero, such as environment directions below an opaque surface.
+- GPU ray traversal stops at fully opaque materials without opacity maps, without reading their opacity, metalness or transmission maps.
+- GPU haze lighting, ground shadows and Painted Cinema lighting no longer trace shadow rays for disabled or unlit studio lights. Naga evaluates both operands of `&&` and `||`, so these tests now use nested branches.
 
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 

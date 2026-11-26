@@ -165,7 +165,15 @@ fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,target_index:u32,rng
                 if page_fault!=0u {break;}
                 let candidate=triangle_hit(t,index,ray,closest.distance);
                 if candidate.index!=MISS {
-                    let m=materials[u32(t.p0.w)];let opacity=m.surface.y*sample_map(m.maps[4],uv_at(t,candidate.bary)).x;
+                    // Solid materials stop rays without reading their maps
+                    // (GpuMaterial::traversal_flags). The general test below reaches
+                    // the same decision but also draws an unused random number,
+                    // because Naga evaluates both operands of ||.
+                    let material=u32(t.p0.w);
+                    let flags=materials[material].photon.y;
+                    if (flags&1u)!=0u && (!shadow || index==target_index || params.reconstruction.y<=0.5
+                        || params.reconstruction.w>0.5 || (flags&2u)!=0u) {closest=candidate;continue;}
+                    let m=materials[material];let opacity=m.surface.y*sample_map(m.maps[4],uv_at(t,candidate.bary)).x;
                     let plate = m.physical.z == 2.0;
                     // Finite USD lights do not cast shadows from other lights.
                     if (m.physical.z == 1.0 && (primary || (shadow && index!=target_index))) || (plate && !plates) {continue;}
@@ -173,10 +181,13 @@ fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,target_index:u32,rng
                     if plate {
                         opaque = opacity >= 1.0 || (opacity > 0.0 && random(rng) < opacity);
                     } else if shadow && params.reconstruction.y>0.5 && index!=target_index {
-                        let uv=uv_at(t,candidate.bary);
-                        let metal=clamp(m.base.w*sample_map(m.maps[1],uv).x,0.0,1.0);
                         // Translucent shadows weight transmission explicitly.
-                        let transmission=select(clamp(m.transmission.x*sample_map(m.maps[11],uv).x,0.0,1.0)*(1.0-metal),0.0,params.reconstruction.w>0.5);
+                        var transmission=0.0;
+                        if params.reconstruction.w<=0.5 {
+                            let uv=uv_at(t,candidate.bary);
+                            let metal=clamp(m.base.w*sample_map(m.maps[1],uv).x,0.0,1.0);
+                            transmission=clamp(m.transmission.x*sample_map(m.maps[11],uv).x,0.0,1.0)*(1.0-metal);
+                        }
                         let blocking=clamp(opacity,0.0,1.0)*(1.0-transmission);
                         opaque=blocking>=1.0 || (blocking>0.0 && random(rng)<blocking);
                     }
@@ -218,14 +229,15 @@ fn surface_vector(t:Triangle,binding:Map,uv:vec4f,mesh_normal:vec3f,authored:vec
 }
 fn surface(h:Hit,ray:Ray)->Surface {
     let t=triangle_at(h.index);let m=materials[u32(t.p0.w)];let uv=uv_at(t,h.bary);
-    let base_weight=clamp(m.physical.y*sample_map(m.maps[5],uv).x,0.0,1.0);
+    let x=sample_maps(m,uv);
+    let base_weight=clamp(m.physical.y*x.base_weight,0.0,1.0);
     var paint = vec3f(1.0);
     if (u32(t.p2.w) & 1u) == 1u {
         paint = paint_linear(t.n0.w)*h.bary.x + paint_linear(t.n1.w)*h.bary.y + paint_linear(t.n2.w)*h.bary.z;
     }
-    let base=clamp(m.base.xyz*sample_map(m.maps[0],uv)*paint*base_weight,vec3f(0.0),vec3f(1.0));
-    let metal=clamp(m.base.w*sample_map(m.maps[1],uv).x,0.0,1.0);
-    var glass_rough=clamp(m.surface.x*sample_map(m.maps[2],uv).x,0.001,1.0);
+    let base=clamp(m.base.xyz*x.base_color*paint*base_weight,vec3f(0.0),vec3f(1.0));
+    let metal=clamp(m.base.w*x.metalness,0.0,1.0);
+    var glass_rough=clamp(m.surface.x*x.roughness,0.001,1.0);
     var rough=max(glass_rough,0.05);
     let dp1=t.p1.xyz-t.p0.xyz;let dp2=t.p2.xyz-t.p0.xyz;
     var geometric=unit(cross(dp1,dp2));let front=dot(geometric,ray.direction)<0.0;if dot(geometric,ray.direction)>0.0 {geometric=-geometric;}
@@ -246,28 +258,28 @@ fn surface(h:Hit,ray:Ray)->Surface {
     }
     if m.surface.z<=0.5 && m.physical.w>0.5 && dot(unit(m.normal.xyz),geometric)>0.1 {normal=unit(m.normal.xyz);}
     if dot(normal,-ray.direction)<=0.0{normal=geometric;}
-    let ior=max(m.physical.x*sample_map(m.maps[8],uv).x,0.0001);
-    let weight=max(m.specular.w*sample_map(m.maps[6],uv).x,0.0);
+    let ior=max(m.physical.x*x.ior,0.0001);
+    let weight=max(m.specular.w*x.specular_weight,0.0);
     let reflection=clamp(pow((ior-1.0)/(ior+1.0),2.0)*weight,0.0,0.9999);
-    let tint=clamp(m.specular.xyz*sample_map(m.maps[7],uv),vec3f(0.0),vec3f(1.0));
+    let tint=clamp(m.specular.xyz*x.specular_color,vec3f(0.0),vec3f(1.0));
     let grazing=select(vec3f(0.0),tint,reflection>0.0);
-    var emission=m.emission.xyz*sample_map(m.maps[9],uv)*max(m.emission.w*sample_map(m.maps[10],uv).x,0.0);
+    var emission=m.emission.xyz*x.emission_color*max(m.emission.w*x.emission_luminance,0.0);
     if m.physical.z>0.5 && !front {emission=vec3f(0.0);}
-    let transmission=clamp(m.transmission.x*sample_map(m.maps[11],uv).x,0.0,1.0)*(1.0-metal);
-    let depth=max(0.0,m.transmission.y*sample_map(m.maps[13],uv).x);let thin=m.transmission.z>0.5;
-    let color=clamp(m.volume.xyz*sample_map(m.maps[12],uv),vec3f(0.000001),vec3f(1.0));var absorption=vec3f(0.0);var transmission_tint=color;
+    let transmission=clamp(m.transmission.x*x.transmission,0.0,1.0)*(1.0-metal);
+    let depth=max(0.0,m.transmission.y*x.transmission_depth);let thin=m.transmission.z>0.5;
+    let color=clamp(m.volume.xyz*x.transmission_color,vec3f(0.000001),vec3f(1.0));var absorption=vec3f(0.0);var transmission_tint=color;
     if depth>0.0 && !thin {absorption=-log(color)/depth;transmission_tint=vec3f(1.0);}
-    let subsurface_weight=clamp(m.subsurface_color.w*sample_map(m.maps[21],uv).x,0.0,1.0);
+    let subsurface_weight=clamp(m.subsurface_color.w*x.subsurface,0.0,1.0);
     var subsurface_color=vec3f(0.0);
     var subsurface_radius=vec3f(0.0);
     if subsurface_weight>0.0 {
-        subsurface_color=clamp(m.subsurface_color.xyz*sample_map(m.maps[22],uv),vec3f(0.0),vec3f(1.0))*base_weight;
-        subsurface_radius=clamp(m.subsurface.xyz*sample_map(m.maps[24],uv),vec3f(0.0),vec3f(1.0))
-            *max(0.0,m.subsurface.w*sample_map(m.maps[23],uv).x);
+        subsurface_color=clamp(m.subsurface_color.xyz*x.subsurface_color,vec3f(0.0),vec3f(1.0))*base_weight;
+        subsurface_radius=clamp(m.subsurface.xyz*x.subsurface_radius_scale,vec3f(0.0),vec3f(1.0))
+            *max(0.0,m.subsurface.w*x.subsurface_radius);
     }
-    let anisotropy=clamp(m.surface.w*sample_map(m.maps[25],uv).x,0.0,1.0);
+    let anisotropy=clamp(m.surface.w*x.anisotropy,0.0,1.0);
     var tangent=vec3f(0.0);
-    let coat_anisotropy=clamp(m.coat.z*sample_map(m.maps[27],uv).x,0.0,1.0);
+    let coat_anisotropy=clamp(m.coat.z*x.coat_anisotropy,0.0,1.0);
     if anisotropy>0.0 || coat_anisotropy>0.0 {
         let u=t.uv1.xy-t.uv0.xy;let v=t.uv2.xy-t.uv0.xy;
         let det=u.x*v.y-v.x*u.y;
@@ -283,40 +295,80 @@ fn surface(h:Hit,ray:Ray)->Surface {
     let coat_normal=select(vec3f(0.0),candidate,dot(candidate,geometric)>0.1 && dot(candidate,ray.direction)<0.0);
     let coat_tangent=surface_vector(t,m.maps[39],uv,mesh_normal,m.coat_tangent,false,tangent);
     let outward=select(-1.0,1.0,front);
-    let reference=reference_at(m,uv,normal*outward,tangent,select(normal,coat_normal,dot(coat_normal,coat_normal)>0.5)*outward,coat_tangent,-ray.direction,paint);
+    let reference=reference_from(m,x,normal*outward,tangent,select(normal,coat_normal,dot(coat_normal,coat_normal)>0.5)*outward,coat_tangent,-ray.direction,paint);
     var result=Surface(ray.origin+ray.direction*h.distance,normal,geometric,base,metal,rough,emission,tint*reflection,grazing,
         transmission,glass_rough,transmission_tint,absorption,ior,select(0u,1u,thin),
-        clamp(m.volume.w*sample_map(m.maps[14],uv).x,0.0,1.0),clamp(m.coat.y*sample_map(m.maps[15],uv).x,0.03,1.0),max(1.0001,m.coat.x*sample_map(m.maps[16],uv).x),m.coat_color.xyz*sample_map(m.maps[17],uv),select(0u,1u,front),clamp(m.fuzz.x*sample_map(m.maps[18],uv).x,0.0,1.0),clamp(m.fuzz_color.xyz*sample_map(m.maps[19],uv),vec3f(0.0),vec3f(1.0)),clamp(m.fuzz.y*sample_map(m.maps[20],uv).x,0.0,1.0),
+        clamp(m.volume.w*x.coat,0.0,1.0),clamp(m.coat.y*x.coat_roughness,0.03,1.0),max(1.0001,m.coat.x*x.coat_ior),m.coat_color.xyz*x.coat_color,select(0u,1u,front),clamp(m.fuzz.x*x.fuzz,0.0,1.0),clamp(m.fuzz_color.xyz*x.fuzz_color,vec3f(0.0),vec3f(1.0)),clamp(m.fuzz.y*x.fuzz_roughness,0.0,1.0),
         1.0,subsurface_weight,subsurface_color,subsurface_radius,anisotropy,tangent,
-        clamp(m.fuzz.z*sample_map(m.maps[26],uv).x,0.0,1.0),coat_anisotropy,
-        clamp(m.coat.w*sample_map(m.maps[28],uv).x,0.0,1.0),
-        vec3f(clamp(m.optical.x*sample_map(m.maps[29],uv).x,0.0,1.0),
-            max(0.0,m.optical.y*sample_map(m.maps[30],uv).x),
-            max(1.0,m.optical.z*sample_map(m.maps[31],uv).x)),
-        clamp(m.optical.w*sample_map(m.maps[32],uv).x,0.0,1.0)*(ior-1.0)/max(1.0,m.normal.w*sample_map(m.maps[33],uv).x),
-        clamp(m.fuzz.w*sample_map(m.maps[34],uv).x,-0.95,0.95),
-        select(vec3f(0.0),max(vec3f(0.0),m.scatter.xyz*sample_map(m.maps[35],uv))/max(1e-20,depth),depth>0.0 && !thin),
-        clamp(m.scatter.w*sample_map(m.maps[36],uv).x,-0.95,0.95),coat_normal,coat_tangent,reference,OpenPBR_PreparedBsdf());
+        clamp(m.fuzz.z*x.diffuse_roughness,0.0,1.0),coat_anisotropy,
+        clamp(m.coat.w*x.coat_darkening,0.0,1.0),
+        vec3f(clamp(m.optical.x*x.film_weight,0.0,1.0),
+            max(0.0,m.optical.y*x.film_thickness),
+            max(1.0,m.optical.z*x.film_ior)),
+        clamp(m.optical.w*x.dispersion_scale,0.0,1.0)*(ior-1.0)/max(1.0,m.normal.w*x.abbe),
+        clamp(m.fuzz.w*x.subsurface_anisotropy,-0.95,0.95),
+        select(vec3f(0.0),max(vec3f(0.0),m.scatter.xyz*x.scatter)/max(1e-20,depth),depth>0.0 && !thin),
+        clamp(m.scatter.w*x.scatter_anisotropy,-0.95,0.95),coat_normal,coat_tangent,reference,OpenPBR_PreparedBsdf());
     result.subsurface_weight=0.0;
     return result;
 }
 
+// Material map values at one shading point. Each bound map is sampled once and
+// shared by the reference BSDF inputs and the integrator's surface fields.
+struct MapSamples {
+    base_color:vec3f, metalness:f32, roughness:f32, opacity:f32, base_weight:f32,
+    specular_weight:f32, specular_color:vec3f, ior:f32, emission_color:vec3f, emission_luminance:f32,
+    transmission:f32, transmission_color:vec3f, transmission_depth:f32,
+    coat:f32, coat_roughness:f32, coat_ior:f32, coat_color:vec3f,
+    fuzz:f32, fuzz_color:vec3f, fuzz_roughness:f32,
+    subsurface:f32, subsurface_color:vec3f, subsurface_radius:f32, subsurface_radius_scale:vec3f,
+    anisotropy:f32, diffuse_roughness:f32, coat_anisotropy:f32, coat_darkening:f32,
+    film_weight:f32, film_thickness:f32, film_ior:f32, dispersion_scale:f32, abbe:f32,
+    subsurface_anisotropy:f32, scatter:vec3f, scatter_anisotropy:f32,
+}
+// Slots follow assets::SURFACE_MAPS. Normal, tangent and paint-mask maps are
+// sampled where their frames are built.
+fn sample_maps(m:Material,uv:vec4f)->MapSamples {
+    var x:MapSamples;
+    x.base_color=sample_map(m.maps[0],uv);x.metalness=sample_map(m.maps[1],uv).x;
+    x.roughness=sample_map(m.maps[2],uv).x;x.opacity=sample_map(m.maps[4],uv).x;
+    x.base_weight=sample_map(m.maps[5],uv).x;x.specular_weight=sample_map(m.maps[6],uv).x;
+    x.specular_color=sample_map(m.maps[7],uv);x.ior=sample_map(m.maps[8],uv).x;
+    x.emission_color=sample_map(m.maps[9],uv);x.emission_luminance=sample_map(m.maps[10],uv).x;
+    x.transmission=sample_map(m.maps[11],uv).x;x.transmission_color=sample_map(m.maps[12],uv);
+    x.transmission_depth=sample_map(m.maps[13],uv).x;x.coat=sample_map(m.maps[14],uv).x;
+    x.coat_roughness=sample_map(m.maps[15],uv).x;x.coat_ior=sample_map(m.maps[16],uv).x;
+    x.coat_color=sample_map(m.maps[17],uv);x.fuzz=sample_map(m.maps[18],uv).x;
+    x.fuzz_color=sample_map(m.maps[19],uv);x.fuzz_roughness=sample_map(m.maps[20],uv).x;
+    x.subsurface=sample_map(m.maps[21],uv).x;x.subsurface_color=sample_map(m.maps[22],uv);
+    x.subsurface_radius=sample_map(m.maps[23],uv).x;x.subsurface_radius_scale=sample_map(m.maps[24],uv);
+    x.anisotropy=sample_map(m.maps[25],uv).x;x.diffuse_roughness=sample_map(m.maps[26],uv).x;
+    x.coat_anisotropy=sample_map(m.maps[27],uv).x;x.coat_darkening=sample_map(m.maps[28],uv).x;
+    x.film_weight=sample_map(m.maps[29],uv).x;x.film_thickness=sample_map(m.maps[30],uv).x;
+    x.film_ior=sample_map(m.maps[31],uv).x;x.dispersion_scale=sample_map(m.maps[32],uv).x;
+    x.abbe=sample_map(m.maps[33],uv).x;x.subsurface_anisotropy=sample_map(m.maps[34],uv).x;
+    x.scatter=sample_map(m.maps[35],uv);x.scatter_anisotropy=sample_map(m.maps[36],uv).x;
+    return x;
+}
 fn reference_at(m:Material,uv:vec4f,n:vec3f,t:vec3f,cn:vec3f,ct:vec3f,wo:vec3f,paint:vec3f)->BeaverOpenPbrInputs {
+    return reference_from(m,sample_maps(m,uv),n,t,cn,ct,wo,paint);
+}
+fn reference_from(m:Material,x:MapSamples,n:vec3f,t:vec3f,cn:vec3f,ct:vec3f,wo:vec3f,paint:vec3f)->BeaverOpenPbrInputs {
     var a=BeaverOpenPbrInputs(m.reference);
-    a.p[0]*=vec4f(sample_map(m.maps[0],uv)*paint,sample_map(m.maps[5],uv).x);
-    a.p[1]*=vec4f(sample_map(m.maps[1],uv).x,sample_map(m.maps[26],uv).x,sample_map(m.maps[2],uv).x,sample_map(m.maps[25],uv).x);
-    a.p[2]*=vec4f(sample_map(m.maps[7],uv),sample_map(m.maps[6],uv).x);
-    a.p[3]*=vec4f(sample_map(m.maps[8],uv).x,sample_map(m.maps[11],uv).x,1.0,sample_map(m.maps[4],uv).x);
-    a.p[4]*=vec4f(sample_map(m.maps[12],uv),sample_map(m.maps[13],uv).x);
-    a.p[5]*=vec4f(sample_map(m.maps[35],uv),sample_map(m.maps[36],uv).x);
-    a.p[6]*=vec4f(sample_map(m.maps[22],uv),sample_map(m.maps[21],uv).x);
-    a.p[7]*=vec4f(sample_map(m.maps[24],uv),sample_map(m.maps[23],uv).x);
-    a.p[8]*=vec4f(sample_map(m.maps[34],uv).x,sample_map(m.maps[32],uv).x,sample_map(m.maps[33],uv).x,1.0);
-    a.p[9]*=vec4f(sample_map(m.maps[17],uv),sample_map(m.maps[14],uv).x);
-    a.p[10]*=vec4f(sample_map(m.maps[15],uv).x,sample_map(m.maps[27],uv).x,sample_map(m.maps[16],uv).x,sample_map(m.maps[28],uv).x);
-    a.p[11]*=vec4f(sample_map(m.maps[19],uv),sample_map(m.maps[18],uv).x);
-    a.p[12]*=vec4f(sample_map(m.maps[20],uv).x,sample_map(m.maps[29],uv).x,sample_map(m.maps[30],uv).x,sample_map(m.maps[31],uv).x);
-    a.p[13]*=vec4f(sample_map(m.maps[9],uv),sample_map(m.maps[10],uv).x);
+    a.p[0]*=vec4f(x.base_color*paint,x.base_weight);
+    a.p[1]*=vec4f(x.metalness,x.diffuse_roughness,x.roughness,x.anisotropy);
+    a.p[2]*=vec4f(x.specular_color,x.specular_weight);
+    a.p[3]*=vec4f(x.ior,x.transmission,1.0,x.opacity);
+    a.p[4]*=vec4f(x.transmission_color,x.transmission_depth);
+    a.p[5]*=vec4f(x.scatter,x.scatter_anisotropy);
+    a.p[6]*=vec4f(x.subsurface_color,x.subsurface);
+    a.p[7]*=vec4f(x.subsurface_radius_scale,x.subsurface_radius);
+    a.p[8]*=vec4f(x.subsurface_anisotropy,x.dispersion_scale,x.abbe,1.0);
+    a.p[9]*=vec4f(x.coat_color,x.coat);
+    a.p[10]*=vec4f(x.coat_roughness,x.coat_anisotropy,x.coat_ior,x.coat_darkening);
+    a.p[11]*=vec4f(x.fuzz_color,x.fuzz);
+    a.p[12]*=vec4f(x.fuzz_roughness,x.film_weight,x.film_thickness,x.film_ior);
+    a.p[13]*=vec4f(x.emission_color,x.emission_luminance);
     a.p[14]=vec4f(n,1.0);
     a.p[15]=vec4f(unit(select(basis(n,vec3f(1.0,0.0,0.0)),t-n*dot(t,n),dot(t,t)>1e-12)),a.p[15].w);
     a.p[16]=vec4f(cn,1.0);
@@ -711,10 +763,11 @@ fn sample_light_emitter(position:vec3f,rng:ptr<function,u32>)->Emitter {
     let entry=emitters[offset+min(low,g.count-1u)];
     return Emitter(entry.triangle,entry.cdf,entry.area_pdf*probability,0.0);
 }
-struct LightPoint {radiance:vec3f,direction:vec3f,pdf:f32,triangle:u32}
-// A point on an emitter chosen for a shading point, without visibility.
+struct LightPoint {offset:vec3f,direction:vec3f,pdf:f32,triangle:u32,bary:vec3f}
+// A point on an emitter chosen for a shading point, without visibility or
+// emission: callers shade the emitter only once its shadow ray reaches it.
 fn light_point(position:vec3f,rng:ptr<function,u32>)->LightPoint {
-    let miss=LightPoint(vec3f(0.0),vec3f(0.0),0.0,MISS);
+    let miss=LightPoint(vec3f(0.0),vec3f(0.0),0.0,MISS,vec3f(0.0));
     if params.environment_size.z==0u {return miss;}
     let emitter=sample_light_emitter(position,rng);
     let t=triangle_at(emitter.triangle);
@@ -729,9 +782,12 @@ fn light_point(position:vec3f,rng:ptr<function,u32>)->LightPoint {
     let m=materials[u32(t.p0.w)];
     if distance2<=1e-8 || abs(facing)<=1e-8 || (m.physical.z>=0.5 && facing<=0.0) {return miss;}
     if m.surface.y*sample_map(m.maps[4],uv_at(t,bary)).x<0.5 {return miss;}
-    let light_surface=surface(Hit(0.0,emitter.triangle,bary),Ray(position+delta,wi));
-    let emission=beaver_openpbr_prepare(light_surface.reference).emission;
-    return LightPoint(emission,wi,emitter.area_pdf*distance2/abs(facing),emitter.triangle);
+    return LightPoint(delta,wi,emitter.area_pdf*distance2/abs(facing),emitter.triangle,bary);
+}
+// Emitted radiance toward a shading point from a sampled emitter point.
+fn light_radiance(light:LightPoint,position:vec3f)->vec3f {
+    let light_surface=surface(Hit(0.0,light.triangle,light.bary),Ray(position+light.offset,light.direction));
+    return beaver_openpbr_prepare(light_surface.reference).emission;
 }
 fn henyey_greenstein(g_in:f32,cosine:f32)->f32 {
     let g=clamp(g_in,-0.999,0.999);
@@ -754,6 +810,7 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
     var result=DirectLight(vec3f(0.0),vec3f(0.0));
     for(var k=0u;k<5u;k++) {
         var wi=vec3f(0.0);var target_index=MISS;var light=vec3f(0.0);var pdf=0.0;
+        var emitter=LightPoint(vec3f(0.0),vec3f(0.0),0.0,MISS,vec3f(0.0));
         if k<3u {
             var strength=params.light.x;
             wi=studio_direction(params.key_direction.xyz,select(0.0,params.key_direction.w,k==0u && strength>0.0),rng);
@@ -763,9 +820,11 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
             if strength<=0.0 {continue;}
             light=color*strength*2.0;
         } else if k==3u {
-            let sample=light_point(position,rng);
-            if sample.pdf<=0.0 {continue;}
-            wi=sample.direction;target_index=sample.triangle;light=sample.radiance;pdf=sample.pdf;
+            emitter=light_point(position,rng);
+            if emitter.pdf<=0.0 {continue;}
+            wi=emitter.direction;target_index=emitter.triangle;pdf=emitter.pdf;
+            // Emission is shaded below, once the shadow ray reaches the emitter.
+            light=vec3f(1.0);
         } else {
             // Media do not light-sample a constant environment.
             if volume && params.scene.w==0u {continue;}
@@ -773,15 +832,7 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
             if sample.pdf<=0.0 {continue;}
             wi=sample.direction;pdf=sample.pdf;light=environment(wi);
         }
-        var origin=position;var stack=reflected_stack;var cosine=1.0;
-        if !volume {
-            let side=dot(s.geometric,wi)>0.0;
-            origin=position+s.geometric*select(-params.transport.w,params.transport.w,side);
-            if !side {stack=transmitted_stack;}
-        }
-        let shadow=shadow_transmittance(origin,wi,target_index,stack,rng);
-        if !shadow.visible {continue;}
-        var f=vec3f(0.0);var scatter_pdf=0.0;
+        var f=vec3f(0.0);var scatter_pdf=0.0;var cosine=1.0;
         if volume {
             let phase=henyey_greenstein(g,dot(-wo,wi));
             f=vec3f(phase);scatter_pdf=phase;
@@ -791,6 +842,19 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
             f=e.value*abs(cosine);scatter_pdf=e.pdf;
             if k==4u && params.reconstruction.z<0.5 && cosine>0.0 {f=environment_diffuse(s,wo,wi)*abs(cosine);}
         }
+        // A sample that contributes nothing needs no shadow ray; for example an
+        // environment direction below an opaque surface. The estimate is unchanged.
+        let reach=f*light;
+        if max(reach.x,max(reach.y,reach.z))<=0.0 {continue;}
+        var origin=position;var stack=reflected_stack;
+        if !volume {
+            let side=dot(s.geometric,wi)>0.0;
+            origin=position+s.geometric*select(-params.transport.w,params.transport.w,side);
+            if !side {stack=transmitted_stack;}
+        }
+        let shadow=shadow_transmittance(origin,wi,target_index,stack,rng);
+        if !shadow.visible {continue;}
+        if k==3u {light=light_radiance(emitter,position);}
         // Samples that crossed translucent surfaces cannot be found by BSDF
         // sampling, so they take no MIS; surfaces scale them by origin_weight.
         var weight=1.0;
@@ -806,14 +870,22 @@ fn sample_haze_lights(point:vec3f,rng:ptr<function,u32>)->vec3f {
     let light=sample_emitter(point,vec3f(0.0),rng);
     var incoming=vec3f(0.0);
     if light.pdf>0.0 {incoming=light.radiance/light.pdf;}
-    if params.light.x>0.0 && shadow_hit(Ray(point,studio_direction(params.key_direction.xyz,params.key_direction.w,rng)),false,MISS,rng).index==MISS {
-        incoming+=params.key_color.xyz*(2.0*params.light.x);
+    // Naga evaluates both operands of && and ||, so disabled lights are
+    // skipped with nested ifs rather than tracing their shadow rays.
+    if params.light.x>0.0 {
+        if shadow_hit(Ray(point,studio_direction(params.key_direction.xyz,params.key_direction.w,rng)),false,MISS,rng).index==MISS {
+            incoming+=params.key_color.xyz*(2.0*params.light.x);
+        }
     }
-    if params.light.y>0.0 && shadow_hit(Ray(point,unrotate(params.fill_direction.xyz)),false,MISS,rng).index==MISS {
-        incoming+=params.fill_color.xyz*(2.0*params.light.y);
+    if params.light.y>0.0 {
+        if shadow_hit(Ray(point,unrotate(params.fill_direction.xyz)),false,MISS,rng).index==MISS {
+            incoming+=params.fill_color.xyz*(2.0*params.light.y);
+        }
     }
-    if params.rim_direction.w>0.0 && shadow_hit(Ray(point,unrotate(params.rim_direction.xyz)),false,MISS,rng).index==MISS {
-        incoming+=params.rim_color.xyz*(2.0*params.rim_direction.w);
+    if params.rim_direction.w>0.0 {
+        if shadow_hit(Ray(point,unrotate(params.rim_direction.xyz)),false,MISS,rng).index==MISS {
+            incoming+=params.rim_color.xyz*(2.0*params.rim_direction.w);
+        }
     }
     let z=1.0-2.0*random(rng);
     let phi=TAU*random(rng);
@@ -903,7 +975,9 @@ fn stylized_surface(s: Surface, eye: vec3f, uv: vec2f, paint: vec3f, rng: ptr<fu
         let strength = strengths[i];
         let wi = studio_direction(directions[i], select(0.0, params.key_direction.w, i == 0u && strength > 0.0), rng);
         let band = stylized_diffuse(dot(s.normal, wi));
-        if band > 0.0 && strength > 0.0 && dot(s.geometric, wi) > 0.0 && visible(s, wi, rng) {
+        // Naga evaluates both operands of &&: test visibility only for lit sides.
+        if !(band > 0.0 && strength > 0.0 && dot(s.geometric, wi) > 0.0) { continue; }
+        if visible(s, wi, rng) {
             let diffuse = colors[i] * (band * strength * (2.0 / PI));
             light += diffuse;
             adjusted_light += diffuse * (params.paint_weights[0][i] - other);
@@ -1356,7 +1430,10 @@ fn ground_shadow(ray: Ray, rng: ptr<function, u32>) -> f32 {
         let wi = studio_direction(directions[i], select(0.0, params.key_direction.w, i == 0u && strengths[i] > 0.0), rng);
         let weight = strengths[i] * max(0.0, wi.y);
         total += weight;
-        if weight > 0.0 && shadow_hit(Ray(origin, wi),true,MISS,rng).index != MISS { blocked += weight; }
+        // Nested: naga evaluates both operands of &&, which would trace every ray.
+        if weight > 0.0 {
+            if shadow_hit(Ray(origin, wi),true,MISS,rng).index != MISS { blocked += weight; }
+        }
     }
     let light = emitter_sample(origin, vec3f(0.0), rng);
     if light.pdf > 0.0 {

@@ -230,7 +230,19 @@ speedups, and compare fixed-seed output for work that preserves the estimator.
 
 - [ ] Remove GPU stalls and redundant per-sample work found by reviewing the OpenPBR Playground preset, keeping the converged image unchanged.
   - [x] Publish final-render progress previews on the 250 ms interval regardless of tile flush. At the default flush, limit CPU and GPU viewport updates to about a fifth of render time.
+  - [x] Sample each material map once per GPU shading point.
+  - [x] Shade a sampled emitter only after its shadow ray reaches it, and skip shadow rays whose BSDF and light contribution is zero.
+  - [x] Stop GPU traversal at fully opaque materials without opacity maps, without reading their maps.
+  - [x] Skip shadow rays for disabled or unlit studio lights in haze, ground shadows and Painted Cinema lighting. Naga does not short-circuit `&&` or `||`.
+  - [x] Pass 173 Rust tests and 10 native GPU tests on software Vulkan (llvmpipe). Four native tests cannot pass there: llvmpipe is not offered as a render device, its software pipeline compile exceeds two 20-second fallback deadlines, and the paging test's 1 MiB budget is smaller than the 1.1 MiB OpenPBR LUT table. The subsurface backlight colour check fails the same way without these changes, while its GPU image still matches the CPU.
+  - [x] Compare fixed-seed renders of a textured, emissive, glass and cutout scene. The map and emitter changes are bit-identical. Shadow culling and the opaque fast path skip random draws, so only the noise changes: 6×6 block means differ by 0.17% at 64 samples and 0.08% at 256.
   - [ ] Time a Playground final render on the RTX 3080 Ti before and after.
+- [ ] Store 8-bit GPU textures at 4 bytes per texel, or 1 for single-channel maps, instead of 8. Measure texture bandwidth, and check whether the Playground then fits without the [automatic downscale](rust/src/gpu/mod.rs#L464).
+- [ ] Reduce noise per sample without changing the converged image.
+  - [ ] Use low-discrepancy samples for the lens, light selection and position, and BSDF directions on early bounces. Only pixel jitter uses Sobol today.
+  - [ ] Skip light sampling at near-mirror vertices and give BSDF-sampled light hits full MIS weight there. OpenPBR clamps roughness at 0.001, so smooth glass still traces five shadow rays per bounce.
+  - [ ] Sample many emitters with a light tree using orientation bounds, or resampled candidates.
+  - [ ] Compare error against a 16,384-sample reference at equal render time.
 - [ ] Keep the GPU queued between resident-scene batches. [Scene upload](rust/src/gpu/mod.rs#L1100) waits after every image, and [tracing](rust/src/gpu/mod.rs#L1176) submits and waits for every sample batch, even between image updates.
   - [ ] Batch uploads and allow a bounded number of sample dispatches in flight with distinct parameter ranges. Synchronize at publication and completion boundaries, with bounded cancellation latency and recoverable CPU fallback.
   - [ ] Measure submissions, host wait time, throughput, and time to first image. Verify progress, partial batches, and explicit flush intervals across sample-lane counts.

@@ -149,6 +149,27 @@ struct GpuMaterial {
     paint: [f32; 4],
     maps: [GpuMap; crate::assets::SURFACE_MAPS.len()],
 }
+/// `photon[1]` bit 0: rays stop at this material without reading its maps (it is
+/// neither a light nor a plate, and has full opacity with no opacity map). Bit 1:
+/// it also has no transmission, so legacy alpha shadows stop there too.
+const SOLID: u32 = 1;
+const SOLID_FOR_ALPHA_SHADOWS: u32 = 2;
+impl GpuMaterial {
+    fn traversal_flags(&self) -> u32 {
+        let opacity_map = self.maps[4].info[1] > 0 && self.maps[4].info[2] > 0;
+        // Lights (1) and plates (2) have their own visibility rules. NaN is not solid.
+        let kind = self.physical[2];
+        let opaque = self.surface[1] >= 1.;
+        if kind == 1. || kind == 2. || !opaque || opacity_map {
+            return 0;
+        }
+        if self.transmission[0] == 0. {
+            SOLID | SOLID_FOR_ALPHA_SHADOWS
+        } else {
+            SOLID
+        }
+    }
+}
 fn four(v: V3, w: f32) -> [f32; 4] {
     [v[0], v[1], v[2], w]
 }
@@ -411,6 +432,9 @@ impl<'a> PackedScene<'a> {
                 }
             })
             .collect();
+        for material in &mut materials {
+            material.photon[1] = material.traversal_flags();
+        }
         let mut environment = assets.environment.as_ref().map_or([0, 1, 1, 0], |env| {
             let source = env.source();
             [
@@ -1778,6 +1802,28 @@ mod tests {
         )
         .validate(&module)
         .unwrap();
+    }
+    #[test]
+    fn traversal_flags_mark_only_map_free_opaque_materials() {
+        let material = |kind: f32, opacity: f32, transmission: f32, opacity_map: u32| {
+            let mut m: GpuMaterial = Zeroable::zeroed();
+            m.physical[2] = kind;
+            m.surface[1] = opacity;
+            m.transmission[0] = transmission;
+            m.maps[4].info = [0, opacity_map, opacity_map, 0];
+            m.traversal_flags()
+        };
+        assert_eq!(material(0., 1., 0., 0), SOLID | SOLID_FOR_ALPHA_SHADOWS);
+        assert_eq!(material(0., 1., 1., 0), SOLID);
+        for (kind, opacity, map) in [
+            (1., 1., 0),
+            (2., 1., 0),
+            (0., 0.99, 0),
+            (0., f32::NAN, 0),
+            (0., 1., 64),
+        ] {
+            assert_eq!(material(kind, opacity, 0., map), 0);
+        }
     }
     #[test]
     fn storage_layouts_match_wgsl_and_uv1_is_packed() {
