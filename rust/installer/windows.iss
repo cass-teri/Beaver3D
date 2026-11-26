@@ -7,6 +7,9 @@
 #ifndef OutputPath
   #error OutputPath must be supplied by build-windows.ps1
 #endif
+#ifndef SetupIcon
+  #error SetupIcon must be supplied by build-windows.ps1
+#endif
 
 [Setup]
 AppId={{409747A9-D4CA-41AF-902A-728DB35388F1}
@@ -29,6 +32,7 @@ SolidCompression=yes
 WizardStyle=modern
 LicenseFile={#StageDir}\LICENSE
 InfoAfterFile={#StageDir}\README.txt
+SetupIconFile={#SetupIcon}
 UninstallDisplayIcon={app}\Beaver3D.exe
 CloseApplications=yes
 RestartApplications=no

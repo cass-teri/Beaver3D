@@ -23,6 +23,7 @@ fn fingerprint(path: &Path, hash: &mut DefaultHasher) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     stage_dxc()?;
+    embed_windows_icon()?;
     build_openpbr()?;
     let mut hash = DefaultHasher::new();
     for path in ["src", "vendor", "Cargo.lock", "Cargo.toml", "build.rs"] {
@@ -82,6 +83,166 @@ fn copy_if_changed(source: &Path, target: &Path) -> io::Result<()> {
         fs::write(target, data)?;
     }
     Ok(())
+}
+
+// Explorer, Start menu shortcuts and the uninstall entry show the icon stored in
+// Beaver3D.exe; the window icon set in main.rs only appears while the app runs.
+// Embed the artwork the macOS bundle uses (build-macos.sh), and stage the same
+// icon as an .ico beside the executable for the installer.
+const APP_ICON: &str = "assets/beaver-app-icon-v1.png";
+const ICON_SIZES: [u32; 9] = [256, 128, 96, 64, 48, 40, 32, 24, 16];
+
+fn embed_windows_icon() -> io::Result<()> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
+        return Ok(());
+    }
+    println!("cargo:rerun-if-changed={APP_ICON}");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let (ico, res, stamp) = (
+        out.join("Beaver3D.ico"),
+        out.join("Beaver3D.res"),
+        out.join("Beaver3D.icon-stamp"),
+    );
+    // This script reruns on every source edit; only re-encode when the artwork
+    // or this script changes, since build scripts run unoptimized.
+    let artwork = fs::read(APP_ICON)?;
+    let mut hash = DefaultHasher::new();
+    artwork.hash(&mut hash);
+    include_bytes!("build.rs").hash(&mut hash);
+    let key = format!("{:016x}", hash.finish());
+    if fs::read_to_string(&stamp).ok().as_deref() != Some(key.as_str())
+        || !ico.is_file()
+        || !res.is_file()
+    {
+        let images = icon_images(&artwork)?;
+        fs::write(&ico, ico_file(&images))?;
+        fs::write(&res, res_file(&images))?;
+        fs::write(&stamp, key)?;
+    }
+    let profile = out.ancestors().nth(3).expect("Cargo profile directory");
+    copy_if_changed(&ico, &profile.join("Beaver3D.ico"))?;
+    // link.exe and lld-link accept compiled .res files directly.
+    println!("cargo:rustc-link-arg-bins={}", res.display());
+    Ok(())
+}
+
+// Each image is ready to store in an .ico or RT_ICON resource: PNG at 256 px,
+// 32-bit DIBs below that, matching what Windows' own tools emit.
+fn icon_images(artwork: &[u8]) -> io::Result<Vec<(u32, Vec<u8>)>> {
+    use image::imageops::{FilterType, resize};
+    let artwork = image::load_from_memory(artwork)
+        .map_err(io::Error::other)?
+        .into_rgba8();
+    let large = resize(&artwork, 256, 256, FilterType::Lanczos3);
+    ICON_SIZES
+        .iter()
+        .map(|&size| {
+            if size == 256 {
+                let mut png = Vec::new();
+                large
+                    .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .map_err(io::Error::other)?;
+                Ok((size, png))
+            } else {
+                Ok((size, dib(&resize(&large, size, size, FilterType::Lanczos3))))
+            }
+        })
+        .collect()
+}
+
+fn dib(image: &image::RgbaImage) -> Vec<u8> {
+    let (width, height) = image.dimensions();
+    let mask_stride = width.div_ceil(32) as usize * 4;
+    let mut data = Vec::new();
+    // BITMAPINFOHEADER; icon height counts the colour rows and the mask rows.
+    for value in [40, width, height * 2] {
+        data.extend(value.to_le_bytes());
+    }
+    data.extend(1_u16.to_le_bytes());
+    data.extend(32_u16.to_le_bytes());
+    data.extend([0; 24]);
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            data.extend([b, g, r, a]);
+        }
+    }
+    for y in (0..height).rev() {
+        let mut row = vec![0_u8; mask_stride];
+        for x in 0..width {
+            if image.get_pixel(x, y).0[3] == 0 {
+                row[x as usize / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        data.extend(row);
+    }
+    data
+}
+
+fn icon_directory(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    [0_u16, 1, images.len() as u16]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn icon_entry(size: u32, bytes: usize) -> Vec<u8> {
+    // A stored width or height of 0 means 256 px.
+    let size = (size % 256) as u8;
+    let mut entry = vec![size, size, 0, 0];
+    entry.extend(1_u16.to_le_bytes());
+    entry.extend(32_u16.to_le_bytes());
+    entry.extend((bytes as u32).to_le_bytes());
+    entry
+}
+
+fn ico_file(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut file = icon_directory(images);
+    let mut offset = 6 + 16 * images.len();
+    for (size, data) in images {
+        file.extend(icon_entry(*size, data.len()));
+        file.extend((offset as u32).to_le_bytes());
+        offset += data.len();
+    }
+    for (_, data) in images {
+        file.extend(data);
+    }
+    file
+}
+
+fn res_file(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    const RT_ICON: u16 = 3;
+    const RT_GROUP_ICON: u16 = 14;
+    // A 32-bit .res file starts with an empty resource entry.
+    let mut file = resource(0, 0, 0, &[]);
+    let mut group = icon_directory(images);
+    for (index, (size, data)) in images.iter().enumerate() {
+        let id = index as u16 + 1;
+        file.extend(resource(RT_ICON, id, 0x1010, data));
+        group.extend(icon_entry(*size, data.len()));
+        group.extend(id.to_le_bytes());
+    }
+    // Explorer uses the first icon group, so this is the only one.
+    file.extend(resource(RT_GROUP_ICON, 1, 0x1030, &group));
+    file
+}
+
+fn resource(kind: u16, id: u16, memory_flags: u16, data: &[u8]) -> Vec<u8> {
+    let mut entry = Vec::new();
+    entry.extend((data.len() as u32).to_le_bytes());
+    entry.extend(32_u32.to_le_bytes());
+    for value in [0xFFFF, kind, 0xFFFF, id] {
+        entry.extend(value.to_le_bytes());
+    }
+    entry.extend(0_u32.to_le_bytes());
+    entry.extend(memory_flags.to_le_bytes());
+    entry.extend(0_u16.to_le_bytes()); // LANG_NEUTRAL
+    entry.extend([0; 8]);
+    entry.extend(data);
+    entry.resize(entry.len().next_multiple_of(4), 0);
+    entry
 }
 
 fn build_openpbr() -> io::Result<()> {

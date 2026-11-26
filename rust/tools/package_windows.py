@@ -135,8 +135,12 @@ and test dependencies, to retain their complete distributed notices.
                   for p in sorted(stage.rglob('*')) if p.is_file()},
     }
     (stage / 'build-info.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    # build.rs converts the macOS app icon artwork for the executable and installer.
+    icon = profile / 'Beaver3D.ico'
+    if not icon.is_file():
+        raise SystemExit(f'Application icon missing; rebuild for {TARGET}: {icon}')
     subprocess.run([str(args.compiler.resolve()), f'/DAppVersion={version}',
-                    f'/DStageDir={stage}', f'/DOutputPath={output}',
+                    f'/DStageDir={stage}', f'/DOutputPath={output}', f'/DSetupIcon={icon}',
                     str(ROOT / 'installer/windows.iss')], check=True)
     digest = hashlib.sha256(installer.read_bytes()).hexdigest()
     installer.with_suffix('.exe.sha256').write_text(f'{digest}  {installer.name}\n', encoding='utf-8')

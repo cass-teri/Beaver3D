@@ -34,6 +34,8 @@ naga = { version = "27.0.3", features = ["wgsl-in"] }
 
 [build-dependencies]
 cc = "1"
+# Windows builds convert the app icon artwork into an embedded .exe icon.
+image = { version = "0.25", default-features = false, features = ["png"] }
 naga = { version = "27.0.3", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
