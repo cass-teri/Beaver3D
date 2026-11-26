@@ -11,6 +11,7 @@ impl BeaverApp {
     pub(crate) fn workspace_chrome(&mut self, ctx: &egui::Context) {
         self.project_bar(ctx);
         self.status_bar(ctx);
+        self.timeline_bar(ctx);
         self.panel_docks(ctx);
         self.viewport_toolbar(ctx);
     }
@@ -132,10 +133,17 @@ impl BeaverApp {
                         ui.separator();
                         if let Some(job) = &self.output_job
                             && ui
-                                .add_enabled(
-                                    !self.output_cancelling,
-                                    egui::Button::new("Cancel render"),
-                                )
+                                .scope(|ui| {
+                                    // Keep the status bar's button size; only borrow the tint.
+                                    let padding = ui.spacing().button_padding;
+                                    controls::tint(ui, controls::CANCEL);
+                                    ui.spacing_mut().button_padding = padding;
+                                    ui.add_enabled(
+                                        !self.output_cancelling,
+                                        egui::Button::new("Cancel render"),
+                                    )
+                                })
+                                .inner
                                 .clicked()
                         {
                             job.cancel();

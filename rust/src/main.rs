@@ -37,6 +37,7 @@ mod spacemouse;
 mod studio_presets;
 mod style_finish;
 mod texture_editor;
+mod timeline;
 mod upsample;
 mod usd;
 mod viewport;
@@ -64,6 +65,7 @@ struct UsdBackup {
     unsaved: bool,
 }
 struct BeaverApp {
+    timeline: timeline::Timeline,
     selected_model: Option<u64>,
     model_drag: Option<model_editor::ModelDrag>,
     model_tool: model_editor::ModelTool,
@@ -139,6 +141,7 @@ impl BeaverApp {
         let mut settings = settings();
         preferences.apply_output(&mut settings);
         Self {
+            timeline: Default::default(),
             wire: preferences.flag("wireframe", false),
             grid: preferences.flag("compositionGuides", true),
             show_viewport: true,
@@ -743,6 +746,7 @@ impl eframe::App for BeaverApp {
             }
         }
         self.poll_render(ctx);
+        self.poll_timeline(ctx);
         if let Some(mut preview) = self.usd_job.as_ref().and_then(|job| job.take_preview()) {
             self.preferences.apply_output(&mut preview.settings);
             self.usd_backup = Some(UsdBackup {

@@ -781,6 +781,7 @@ pub(crate) mod tests {
         models::ensure(&mut doc);
         let assets = SceneAssets::new(&doc);
         BeaverApp {
+            timeline: Default::default(),
             preferences: Default::default(),
             lighting_preset_name: String::new(),
             saved_view: None,

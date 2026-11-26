@@ -70,7 +70,7 @@ const KERNELS: [(&str, &str); 5] = [
 ];
 
 #[derive(Clone, Copy)]
-enum Target {
+pub(crate) enum Target {
     Preview,
     Final,
 }
@@ -526,7 +526,7 @@ impl BeaverApp {
         });
     }
 
-    fn kernel_for(&self, target: Target) -> &str {
+    pub(crate) fn kernel_for(&self, target: Target) -> &str {
         kernel_id(&self.settings[target.keys()[0]])
             .or_else(|| kernel_id(&self.settings["rustRenderKernel"]))
             .unwrap_or("path")
@@ -937,7 +937,12 @@ impl BeaverApp {
         }
     }
 
-    fn trace_request(&self, size: [usize; 2], samples: u32, full_render: bool) -> Request {
+    pub(crate) fn trace_request(
+        &self,
+        size: [usize; 2],
+        samples: u32,
+        full_render: bool,
+    ) -> Request {
         let target = if full_render {
             Target::Final
         } else {
@@ -1321,6 +1326,10 @@ impl BeaverApp {
         if self.output_job.is_some() || self.import_in_progress() {
             return;
         }
+        if !self.prepare_animation_still_render() {
+            return;
+        }
+        self.pause_animation();
         self.show_render = true;
         self.output_image = None;
         self.output_alpha = None;
@@ -1427,6 +1436,9 @@ impl BeaverApp {
         self.preview_error_reported = false;
     }
     pub(crate) fn refine_viewport(&mut self, ctx: &egui::Context, size: [usize; 2]) {
+        if self.timeline.playing {
+            return;
+        }
         if !self.path_preview_enabled() {
             self.preview_job = None;
             self.path_texture = None;

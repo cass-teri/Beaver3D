@@ -29,6 +29,17 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [x] Add a manual GitHub Actions job for installer artifacts and install/uninstall verification.
   - [x] Publish the versioned Windows prerelease with the installer, checksum, and verified-platform limitations: [v0.10.1](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1).
 
+## FBX import and animation
+
+- [x] Complete FBX scene and animation import.
+  - [x] Evaluate animation takes, transform curves/layers, skinning and progressive blend shapes.
+  - [x] Add timeline playback, take/frame selection, frame stepping and looping.
+  - [x] Render inclusive frame ranges as cancellable PNG or linear EXR sequences with frame-rate metadata and protected output files.
+  - [x] Preserve animation sources in portable projects, appended model membership, material edits and model placement.
+  - [x] Import RGB vertex colors, grayscale bump maps and authored normal-map strength; combine normal/bump detail sharing UV placement.
+  - [x] Keep the FBX 6-and-older re-export error.
+  - [x] Pass 198 regression tests (18 environment-dependent tests skipped) and build the Windows release application in `rust/target/fbx-animation/release/`; the running app locks the usual release executable.
+
 ## Renderer scope
 
 Use OctaneRender Standalone's render-target controls as the comparison baseline.

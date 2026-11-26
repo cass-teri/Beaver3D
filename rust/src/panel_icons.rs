@@ -14,6 +14,13 @@ pub(crate) enum Icon {
     Presets,
     Menu,
     Frame,
+    Animation,
+    Repeat,
+    RepeatOnce,
+    PingPong,
+    ZoomIn,
+    ZoomOut,
+    FitWidth,
 }
 
 impl Icon {
@@ -30,6 +37,13 @@ impl Icon {
             Self::Presets => "\u{ea03}",
             Self::Menu => "\u{ec42}",
             Self::Frame => "\u{ebd3}",
+            Self::Animation => "\u{eafa}",
+            Self::Repeat => "\u{eb72}",
+            Self::RepeatOnce => "\u{eb71}",
+            Self::PingPong => "\u{eb31}",
+            Self::ZoomIn => "\u{eb56}",
+            Self::ZoomOut => "\u{eb57}",
+            Self::FitWidth => "\u{eb59}",
         }
     }
 
@@ -52,6 +66,23 @@ impl Icon {
 
     pub(crate) fn symbol(self) -> RichText {
         RichText::new(self.glyph()).font(Self::font())
+    }
+
+    /// Paint the glyph centered on `center`, for custom-drawn controls.
+    pub(crate) fn paint(
+        self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        size: f32,
+        tint: Color32,
+    ) {
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            self.glyph(),
+            FontId::new(size, FontFamily::Name(FONT.into())),
+            tint,
+        );
     }
 }
 

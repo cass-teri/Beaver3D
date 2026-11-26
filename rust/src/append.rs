@@ -207,6 +207,10 @@ impl BeaverApp {
             return false;
         }
         self.painter_retry = None;
+        self.pause_animation();
+        if !append {
+            self.timeline = Default::default();
+        }
         if !append {
             self.restore_usd_backup();
             self.usd_job = None;
