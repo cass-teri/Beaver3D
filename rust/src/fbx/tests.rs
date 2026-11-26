@@ -892,3 +892,52 @@ fn imports_authored_normal_strength_height_maps_and_combined_surface_detail() {
         "{sample:?}"
     );
 }
+
+#[test]
+fn blender_animation_pairs_with_usd_materials_by_name() {
+    let mut animated = minimal_scene();
+    add_curve(&mut animated, 100, 20, "Lcl Translation", "d|X", [0., 2.]);
+    let data = write_binary(&animated, 7400, true);
+    // A stand-in for the USD export of the same scene: the rest pose under the
+    // same material name, plus a material the animation does not touch.
+    let usd = || {
+        let mut doc = load_nodes(&minimal_scene());
+        doc.materials[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("beaverFbxMaterial");
+        let mut ground = doc.triangles[0].clone();
+        ground.material = 1;
+        doc.materials.push(material("Ground", [0.4; 3], 0., 0.8));
+        doc.triangles.push(ground);
+        doc
+    };
+    let mut doc = usd();
+    let rest = doc.triangles[0].positions[0];
+    let notes = animation::attach_by_material_name(data.clone(), &mut doc, Some(0.)).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(doc.animations.len(), 1);
+    assert_eq!(doc.animations[0].slots, vec![(Some(30), 0)]);
+    doc.evaluate_fbx_frame(0, 0, 12.).unwrap();
+    let panel = doc.triangles.iter().find(|t| t.material == 0).unwrap();
+    assert!(close(panel.positions[0], add(rest, [1., 0., 0.])));
+    let ground = doc.triangles.iter().find(|t| t.material == 1).unwrap();
+    assert_eq!(ground.positions[0], rest, "unpaired materials stay static");
+
+    // Blender's USD writer turns "." into "_"; pairing tolerates either spelling.
+    assert_eq!(animation::identifier("Paint.Red 2"), "Paint_Red_2");
+    let mut renamed = usd();
+    renamed.materials[0]["name"] = serde_json::json!("Other");
+    assert!(animation::attach_by_material_name(data.clone(), &mut renamed, None).is_err());
+    assert!(renamed.animations.is_empty());
+
+    // Exports that disagree about placement are reported, not silently paired.
+    let mut shifted = usd();
+    for t in &mut shifted.triangles {
+        for p in &mut t.positions {
+            p[1] += 50.;
+        }
+    }
+    let notes = animation::attach_by_material_name(data, &mut shifted, Some(0.)).unwrap();
+    assert!(notes.iter().any(|n| n.contains("differ")), "{notes:?}");
+}

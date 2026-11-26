@@ -343,6 +343,168 @@ impl Animation {
     }
 }
 
+/// The file's frame rate and its animation stacks as takes, in frames.
+fn timing(loaded: &Loaded) -> Result<(f64, Vec<Take>), String> {
+    let fps = loaded.scene.settings.frames_per_second;
+    let fps = if fps.is_finite() && fps > 0. && fps <= 10000. {
+        fps
+    } else {
+        24.
+    };
+    let takes: Vec<Take> = loaded
+        .scene
+        .anim_stacks
+        .iter()
+        .map(|s| Take {
+            name: s.element.name.as_ref().to_owned(),
+            start: s.time_begin * fps,
+            end: s.time_end * fps,
+        })
+        .collect();
+    if takes
+        .iter()
+        .any(|t| !t.start.is_finite() || !t.end.is_finite() || t.end < t.start)
+    {
+        return Err("The FBX animation has an invalid time span".into());
+    }
+    Ok((fps, takes))
+}
+
+/// Material names as Blender's USD writer would spell them.
+pub(super) fn identifier(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+fn slot_bounds(triangles: &[Triangle], slots: &BTreeSet<usize>) -> Option<([f32; 3], [f32; 3])> {
+    let mut bounds: Option<([f32; 3], [f32; 3])> = None;
+    for p in triangles
+        .iter()
+        .filter(|t| slots.contains(&t.material))
+        .flat_map(|t| t.positions)
+    {
+        let (low, high) = bounds.get_or_insert((p, p));
+        for axis in 0..3 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    }
+    bounds
+}
+
+/// Add a baked FBX animation to a document whose geometry and materials came
+/// from another export of the same scene (Blender writes USD for materials and
+/// FBX for motion). FBX materials pair with document materials by name; paired
+/// materials take their geometry from the animation, others stay static.
+/// `frame` is the pose to show, normally the frame the scene was saved at.
+/// Returns notes for the import report.
+pub(crate) fn attach_by_material_name(
+    data: Vec<u8>,
+    doc: &mut Document,
+    frame: Option<f64>,
+) -> Result<Vec<String>, String> {
+    let source = Arc::new(Source {
+        data,
+        loaded: OnceLock::new(),
+    });
+    let loaded = source.loaded()?;
+    let (fps, takes) = timing(loaded)?;
+    if takes.is_empty() {
+        return Err("the exported scene has no animation takes".into());
+    }
+    let mut exact = HashMap::new();
+    let mut loose = HashMap::new();
+    for (slot, material) in doc.materials.iter().enumerate() {
+        if let Some(name) = material["name"].as_str() {
+            exact.entry(name.to_owned()).or_insert(slot);
+            loose.entry(identifier(name)).or_insert(slot);
+        }
+    }
+    let mut slots = Vec::new();
+    let mut unmatched = Vec::new();
+    for material in loaded.scene.materials.iter() {
+        let Some(id) = source_id(&material.element) else {
+            continue;
+        };
+        let name = material.element.name.as_ref();
+        match exact.get(name).or_else(|| loose.get(&identifier(name))) {
+            Some(&slot) => slots.push((Some(id), slot)),
+            None => unmatched.push(name.to_owned()),
+        }
+    }
+    if slots.is_empty() {
+        return Err("none of its materials matched the USD export".into());
+    }
+    let (start, end) = (takes[0].start, takes[0].end);
+    let clip = Animation {
+        name: doc.name.clone(),
+        fps,
+        frame: frame
+            .filter(|f| f.is_finite())
+            .unwrap_or(start)
+            .clamp(start, end),
+        take: 0,
+        takes,
+        slots,
+        source,
+    };
+    let triangles = clip.evaluate(0, clip.frame)?;
+    let mut notes = Vec::new();
+    if !unmatched.is_empty() {
+        notes.push(format!(
+            "Blender animation: {} material(s) had no USD match and stay static: {}",
+            unmatched.len(),
+            unmatched.join(", ")
+        ));
+    }
+    // Both exports show the same frame, so each material's extent should
+    // agree. Wrong units or axes move every material; shape keys (USD keeps
+    // the basis shape) and subdivision levels change only a few.
+    let mut compared = 0;
+    let mut differing = Vec::new();
+    for slot in clip
+        .slots
+        .iter()
+        .map(|(_, slot)| *slot)
+        .collect::<BTreeSet<_>>()
+    {
+        let only = BTreeSet::from([slot]);
+        let (Some(a), Some(b)) = (
+            slot_bounds(&doc.triangles, &only),
+            slot_bounds(&triangles, &only),
+        ) else {
+            continue;
+        };
+        let size = (0..3)
+            .map(|i| (a.1[i] - a.0[i]).max(b.1[i] - b.0[i]))
+            .fold(0_f32, f32::max);
+        let offset = (0..3)
+            .map(|i| (a.0[i] - b.0[i]).abs().max((a.1[i] - b.1[i]).abs()))
+            .fold(0_f32, f32::max);
+        compared += 1;
+        if offset > 0.25 * size + 1e-3 {
+            differing.push(offset);
+        }
+    }
+    if differing.len() * 2 > compared {
+        let worst = differing.iter().copied().fold(0_f32, f32::max);
+        notes.push(format!(
+            "Blender animation and USD geometry differ by up to {worst:.3} m at frame {}; check the scene's units, axes and modifiers.",
+            clip.frame
+        ));
+    }
+    let frame = clip.frame;
+    doc.animations.push(clip);
+    let index = doc.animations.len() - 1;
+    if let Err(error) = doc.apply_fbx_pose(index, 0, frame, triangles) {
+        doc.animations.pop();
+        return Err(error);
+    }
+    doc.validate()?;
+    Ok(notes)
+}
+
 /// Only deformation/animation scenes need the native evaluator. Plain static
 /// FBX files continue through the existing importer unchanged.
 pub(super) fn attach(
@@ -364,22 +526,7 @@ pub(super) fn attach(
         loaded: OnceLock::new(),
     });
     let loaded = source.loaded()?;
-    let fps = loaded.scene.settings.frames_per_second;
-    let fps = if fps.is_finite() && fps > 0. && fps <= 10000. {
-        fps
-    } else {
-        24.
-    };
-    let mut takes: Vec<Take> = loaded
-        .scene
-        .anim_stacks
-        .iter()
-        .map(|s| Take {
-            name: s.element.name.as_ref().to_owned(),
-            start: s.time_begin * fps,
-            end: s.time_end * fps,
-        })
-        .collect();
+    let (fps, mut takes) = timing(loaded)?;
     let animated = !takes.is_empty();
     if takes.is_empty() {
         takes.push(Take {
@@ -387,12 +534,6 @@ pub(super) fn attach(
             start: 0.,
             end: 0.,
         });
-    }
-    if takes
-        .iter()
-        .any(|t| !t.start.is_finite() || !t.end.is_finite() || t.end < t.start)
-    {
-        return Err("The FBX animation has an invalid time span".into());
     }
     let mut slots: Vec<_> = doc
         .materials

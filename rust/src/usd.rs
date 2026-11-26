@@ -122,6 +122,7 @@ fn blender() -> PathBuf {
     let mut candidates = vec![PathBuf::from(
         "/Applications/Blender.app/Contents/MacOS/Blender",
     )];
+    candidates.extend(installed_blenders());
     for library in libraries {
         let base = library.join("steamapps/common/Blender");
         candidates.extend([
@@ -134,6 +135,40 @@ fn blender() -> PathBuf {
         .into_iter()
         .find(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("blender"))
+}
+
+/// Windows installer locations, `Program Files\Blender Foundation\Blender X.Y`,
+/// newest version first.
+fn installed_blenders() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for variable in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        let Some(root) = std::env::var_os(variable) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(PathBuf::from(root).join("Blender Foundation")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let executable = entry.path().join("blender.exe");
+            if executable.is_file() {
+                found.push((entry.file_name().to_string_lossy().into_owned(), executable));
+            }
+        }
+    }
+    newest_first(found)
+}
+
+fn newest_first(mut installs: Vec<(String, PathBuf)>) -> Vec<PathBuf> {
+    let version = |name: &str| -> Vec<u32> {
+        name.trim_start_matches(|c: char| !c.is_ascii_digit())
+            .split('.')
+            .map(|part| part.trim().parse().unwrap_or(0))
+            .collect()
+    };
+    installs.sort_by_key(|(name, _)| std::cmp::Reverse(version(name)));
+    let mut paths: Vec<PathBuf> = installs.into_iter().map(|(_, path)| path).collect();
+    paths.dedup();
+    paths
 }
 
 fn steam_libraries() -> Vec<PathBuf> {
@@ -173,9 +208,12 @@ fn steam_library_paths(vdf: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Export a .blend to USD and, when the scene is animated, a baked FBX at
+/// `animation` with a `.json` sidecar (see tools/export_blend.py).
 fn export_blend(
     input: &Path,
     output: &Path,
+    animation: &Path,
     dir: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -187,7 +225,7 @@ fn export_blend(
         .args(["--background", "--factory-startup", "--disable-autoexec"])
         .arg(input)
         .args(["--python-exit-code", "1", "--python"])
-        .arg(&script).arg("--").arg(output)
+        .arg(&script).arg("--").arg(output).arg(animation)
         .stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log)
         .spawn().map_err(|e| format!("Cannot start Blender: {e}. Install Blender or set BEAVER_BLENDER to its executable."))?;
     let mut process = SdkProcess(child);
@@ -384,6 +422,7 @@ fn import_with_preview(
         path
     };
     let converted = dir.join("Blender.usdc");
+    let animation = dir.join("Blender.fbx");
     let is_blend = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("blend"));
@@ -397,13 +436,16 @@ fn import_with_preview(
         options["name"] = json!(path.file_name().unwrap_or_default().to_string_lossy());
         converted.as_path()
     } else if is_blend {
-        *progress.lock().unwrap() = "Exporting Blender geometry and textures…".into();
-        export_blend(path, &converted, dir, cancel)?;
+        *progress.lock().unwrap() = "Exporting Blender geometry, textures and animation…".into();
+        export_blend(path, &converted, &animation, dir, cancel)?;
         options["name"] = json!(path.file_name().unwrap_or_default().to_string_lossy());
         converted.as_path()
     } else {
         path
     };
+    // Animation pairs with the complete document, so skip the geometry preview.
+    let animated = is_blend && animation.is_file();
+    let preview = if animated { None } else { preview };
     fs::write(
         dir.join("bridge.py"),
         include_str!("../tools/import_usd.py"),
@@ -518,6 +560,10 @@ fn import_with_preview(
     if cancel.load(Ordering::Relaxed) {
         return Err("USD import cancelled".into());
     }
+    if animated {
+        *progress.lock().unwrap() = "Pairing Blender animation with the scene…".into();
+        attach_blender_animation(&animation, &mut imported.doc);
+    }
     if let Some(usd) = &mut imported.doc.usd {
         usd["timings"]["workerReadyMs"] = json!(started.elapsed().as_secs_f64() * 1000.);
         if let Some(ms) = first_geometry_ms {
@@ -526,6 +572,26 @@ fn import_with_preview(
     }
     Ok(imported)
 }
+/// Attach Blender's baked animation. Failure leaves a static scene and a note
+/// in the USD report rather than failing the import.
+fn attach_blender_animation(path: &Path, doc: &mut Document) {
+    let frame = fs::read(path.with_extension("json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|info| info["frame"].as_f64());
+    let notes = fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|data| crate::fbx::animation::attach_by_material_name(data, doc, frame))
+        .unwrap_or_else(|error| vec![format!("Blender animation was not imported: {error}")]);
+    if let Some(usd) = &mut doc.usd {
+        if !usd["diagnostics"].is_array() {
+            usd["diagnostics"] = json!([]);
+        }
+        let diagnostics = usd["diagnostics"].as_array_mut().unwrap();
+        diagnostics.extend(notes.into_iter().map(Value::from));
+    }
+}
+
 pub(crate) fn load_snapshot(
     dir: &Path,
     header_name: &str,
@@ -594,6 +660,16 @@ pub(crate) fn load_snapshot(
 mod tests {
     use super::*;
     #[test]
+    fn newest_installed_blender_is_preferred() {
+        let found = newest_first(vec![
+            ("Blender 4.4".into(), PathBuf::from("a")),
+            ("Blender 5.2".into(), PathBuf::from("b")),
+            ("Blender 4.10".into(), PathBuf::from("c")),
+            ("Blender".into(), PathBuf::from("d")),
+        ]);
+        assert_eq!(found, ["b", "c", "a", "d"].map(PathBuf::from));
+    }
+    #[test]
     fn bundled_python_follows_relocated_application() {
         let stage = tempfile::tempdir().unwrap();
         let directory = stage.path().join("Installed App With Spaces");
@@ -660,6 +736,95 @@ mod tests {
                 .is_some_and(|data| !data.is_empty())
         }));
         assert!(imported.doc.usd_source.is_some());
+    }
+
+    #[test]
+    #[ignore = "requires Blender and the OpenUSD runtime"]
+    fn blender_animation_imports_as_a_timeline_track() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/blend_animation_fixture.py");
+        let status = Command::new(blender())
+            .args([
+                "--background",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+            ])
+            .arg("--python")
+            .arg(&script)
+            .arg("--")
+            .arg(folder.path())
+            .status()
+            .expect("set BEAVER_BLENDER to a Blender executable");
+        assert!(status.success());
+        let import = |name: &str| {
+            import_request(
+                &folder.path().join(name),
+                None,
+                &json!({}),
+                &AtomicBool::new(false),
+                &Mutex::new(String::new()),
+            )
+            .unwrap()
+            .doc
+        };
+        assert!(import("Static.blend").animations.is_empty());
+
+        let mut scene = import("Animated.blend");
+        let notes = scene.usd.as_ref().unwrap()["diagnostics"].to_string();
+        assert!(!notes.contains("Blender animation"), "{notes}");
+        assert_eq!(scene.animations.len(), 1);
+        let clip = &scene.animations[0];
+        assert_eq!(clip.fps, 24.);
+        assert_eq!((clip.takes[0].start, clip.takes[0].end), (1., 48.));
+        assert_eq!(clip.frame, 12., "opens at the frame the scene was saved at");
+        let slot = |name: &str| {
+            scene
+                .materials
+                .iter()
+                .position(|m| m["name"] == name)
+                .unwrap_or_else(|| panic!("missing material {name}"))
+        };
+        let [red, blue, skin, flag, clay] =
+            ["Paint_Red_1", "Paint_Red", "Skin", "BeaverDefault", "Clay"].map(slot);
+        // Render-level subdivision applies, and the render-hidden helper is absent.
+        let clay_triangles = scene.triangles.iter().filter(|t| t.material == clay);
+        assert_eq!(clay_triangles.count(), 6 * 16 * 2);
+        let bounds = |doc: &Document, slot: usize| {
+            let mut b = ([f32::MAX; 3], [f32::MIN; 3]);
+            for p in doc
+                .triangles
+                .iter()
+                .filter(|t| t.material == slot)
+                .flat_map(|t| t.positions)
+            {
+                for (i, value) in p.into_iter().enumerate() {
+                    b.0[i] = b.0[i].min(value);
+                    b.1[i] = b.1[i].max(value);
+                }
+            }
+            b
+        };
+        scene.evaluate_fbx_frame(0, 0, 1.).unwrap();
+        let first = [red, blue, skin, flag].map(|s| bounds(&scene, s));
+        scene.evaluate_fbx_frame(0, 0, 48.).unwrap();
+        let last = [red, blue, skin, flag].map(|s| bounds(&scene, s));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // Blender (x, y, z) arrives as (x, z, -y). The mover and its
+        // constraint-driven follower slide 3 m along X.
+        assert!(near(last[0].0[0] - first[0].0[0], 3.), "{first:?} {last:?}");
+        assert!(near(last[0].1[0] - first[0].1[0], 3.));
+        assert_eq!(first[1], last[1], "unanimated meshes stay put");
+        // The skinned 1 m limb bends from upright to lying along Blender -Y.
+        assert!(near(first[2].1[1] - first[2].0[1], 1.), "{:?}", first[2]);
+        assert!(near(last[2].1[1] - last[2].0[1], 0.2), "{:?}", last[2]);
+        // The shape key moves the flag's top edge 1 m along Blender +Y.
+        assert!(
+            near(last[3].0[2] - first[3].0[2], -1.),
+            "{:?} {:?}",
+            first[3],
+            last[3]
+        );
     }
 
     #[test]

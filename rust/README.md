@@ -668,8 +668,9 @@ A repeatable headless benchmark and measured Apple M5 results are in [benchmarks
 Import scene accepts `.blend` files, including geometry, UVs, material assignments,
 Principled BSDF values and image textures supported by Blender's USD exporter.
 Install Blender 4.1 or newer and make `blender` available on PATH, or set
-`BEAVER_BLENDER` to its executable path. On macOS the standard
-`/Applications/Blender.app` installation and Steam libraries are detected automatically (including additional
+`BEAVER_BLENDER` to its executable path. Standard installations are detected
+automatically: `/Applications/Blender.app` on macOS, the newest version under
+`Program Files\Blender Foundation` on Windows, and Steam libraries (including additional
 libraries listed by Steam). The OpenUSD
 runtime described above is also required.
 
@@ -680,9 +681,34 @@ export and retained with the USD source when saving a Beaver project; the origin
 `.blend` is unchanged. Re-evaluation uses that retained USD snapshot, so changes
 to the Blender file require importing it again. Procedural shaders and arbitrary
 node graphs are limited to Blender's USD Preview Surface conversion; bake these
-to image textures in Blender for predictable results. Animation is not exported.
+to image textures in Blender for predictable results.
+
+**Blender animation.** When object, armature or shape-key animation (keyframes,
+drivers or NLA strips) is present, Blender also bakes the scene's frame range to
+an FBX with its own exporter, so constraints, IK and drivers arrive as motion. Beaver
+pairs the two exports by material: materials and textures come from USD, and the
+meshes of each paired material take their geometry from the animation. The scene
+becomes one track in the animation console, named after the file, with the
+scene's frame rate and frame range as its take and In/Out range. It opens at the
+frame the file was saved at, and appending further animated files adds more
+tracks. The export prepares names and visibility in memory only: materials with
+characters USD cannot use are renamed consistently (`Paint.Red` becomes
+`Paint_Red`), faces without a material receive `BeaverDefault`, and render
+visibility and render-level subdivision apply to both exports. Problems are
+listed in the USD scene report; an animation that cannot be paired leaves the
+scene static instead of failing the import.
+
+Cameras, lights and material values are not animated. Deformation that FBX
+cannot carry, such as simulation caches, geometry nodes and animated modifiers
+other than Armature, keeps the saved frame's shape. Animated scenes take their
+geometry from the timeline, so **Apply frame, variants and subdivision** is not
+available for them; import the `.blend` again instead.
 
 Run `python3 rust/tools/test_export_blend.py` for exporter API compatibility tests.
+With Blender and the OpenUSD runtime installed, `cargo test -- --ignored
+blender_animation` builds animated fixtures with
+`tools/blend_animation_fixture.py` and checks object, armature, shape-key and
+constraint motion end to end.
 
 ### Substance Painter projects
 

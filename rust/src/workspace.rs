@@ -404,8 +404,10 @@ impl BeaverApp {
             }
 
             let edited = !self.doc.appended_models.is_empty() || models::has_moves(&self.doc);
+            // Re-evaluating rebuilds the document from USD, which has no animation.
+            let animated = !self.doc.animations.is_empty();
             if controls::action(ui,
-                !loading && self.doc.usd_source.is_some() && !edited, controls::SCENE,
+                !loading && self.doc.usd_source.is_some() && !edited && !animated, controls::SCENE,
                 egui::Button::new("Apply frame, variants and subdivision"),
             ).clicked() && let Some(source) = &self.doc.usd_source {
                 let mut options =
@@ -413,7 +415,9 @@ impl BeaverApp {
                 options["subdivisionLevels"] = json!(levels);
                 self.usd_job = Some(usd::Job::reload(source.clone(), options));
             }
-            if edited {
+            if animated {
+                ui.small("Animated scenes take their geometry from the animation timeline. Reimport the source file to change subdivision.");
+            } else if edited {
                 ui.small("Reimport appended or repositioned models individually to change their frame or variants.");
             }
 
