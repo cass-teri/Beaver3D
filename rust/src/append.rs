@@ -37,17 +37,14 @@ impl SceneFormat {
         })
     }
 
-    fn load(self, path: &Path) -> Result<(Document, Value), String> {
+    /// The scene, its studio settings and importer warnings.
+    fn load(self, path: &Path) -> Result<(Document, Value, Vec<String>), String> {
         match self {
-            Self::Project => Document::load(path),
+            Self::Project => {
+                Document::load(path).map(|(document, settings)| (document, settings, vec![]))
+            }
             Self::Obj => {
-                let mesh = fs::read_to_string(path).map_err(|error| error.to_string())?;
-                let name = path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                Document::obj(&mesh, name).map(|document| (document, settings()))
+                obj::load(path).map(|(document, warnings)| (document, settings(), warnings))
             }
             _ => unreachable!("Handled by the dedicated scene loaders"),
         }
@@ -162,31 +159,34 @@ impl BeaverApp {
             SceneFormat::GoZList => self.start_local_import(append, move || {
                 goz::read_transfer(goz::object_paths(&path)?).map(LocalScene::GoZ)
             }),
-            SceneFormat::Obj | SceneFormat::Project => self.start_local_import(append, move || {
-                let (mut doc, settings) = format.load(&path)?;
-                if append {
-                    // Keep the destination's studio rig and GoZ links.
-                    for material in &mut doc.materials {
-                        if let Some(fields) = material.as_object_mut() {
-                            fields.remove("beaverGoZSource");
-                            if fields
-                                .get("beaverEditorLight")
-                                .is_some_and(|light| light["studio_role"].is_string())
-                            {
-                                fields.remove("beaverEditorLight");
+            SceneFormat::Obj | SceneFormat::Project => {
+                self.start_local_import(append, move || {
+                    let (mut doc, settings, warnings) = format.load(&path)?;
+                    if append {
+                        // Keep the destination's studio rig and GoZ links.
+                        for material in &mut doc.materials {
+                            if let Some(fields) = material.as_object_mut() {
+                                fields.remove("beaverGoZSource");
+                                if fields
+                                    .get("beaverEditorLight")
+                                    .is_some_and(|light| light["studio_role"].is_string())
+                                {
+                                    fields.remove("beaverEditorLight");
+                                }
                             }
                         }
                     }
-                }
-                let assets = SceneAssets::new(&doc);
-                Ok(LocalScene::Mesh {
-                    path,
-                    doc: Box::new(doc),
-                    assets,
-                    settings,
-                    project: format == SceneFormat::Project,
+                    let mut assets = SceneAssets::new(&doc);
+                    assets.warnings.extend(warnings);
+                    Ok(LocalScene::Mesh {
+                        path,
+                        doc: Box::new(doc),
+                        assets,
+                        settings,
+                        project: format == SceneFormat::Project,
+                    })
                 })
-            }),
+            }
         }
     }
 

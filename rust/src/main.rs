@@ -15,8 +15,10 @@ mod legacy_archive;
 mod light_editor;
 #[cfg(target_os = "macos")]
 mod macos_open;
+mod mesh_import;
 mod model_editor;
 mod models;
+mod obj;
 mod openpbr;
 mod panel_icons;
 mod panel_layout;

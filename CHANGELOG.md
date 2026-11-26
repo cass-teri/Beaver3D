@@ -11,6 +11,12 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 - GPU ray traversal stops at fully opaque materials without opacity maps, without reading their opacity, metalness or transmission maps.
 - GPU haze lighting, ground shadows and Painted Cinema lighting no longer trace shadow rays for disabled or unlit studio lights. Naga evaluates both operands of `&&` and `||`, so these tests now use nested branches.
 
+### OBJ import
+
+- OBJ import reads MTL material libraries, including the PBR extensions, textures with offset/scale options, cutout opacity, glass, emission and normal maps.
+- OBJ faces with concave outlines are ear-clipped instead of fanned. Smoothing groups produce smooth normals for files without them, and per-vertex colors are imported. UTF-16 files and missing texture coordinates or normals no longer stop an import.
+- Texture paths written on another computer resolve by file name in the model's folder and its subfolders, ignoring case. TGA, BMP and DDS maps are converted to PNG.
+
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 
 First public Windows preview, based on application version 0.10.1.
