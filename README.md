@@ -4,6 +4,8 @@ Beaver3D is an open-source desktop studio renderer for preparing, lighting, and 
 
 **Status:** early development. Features, rendering results, and project formats may change. macOS, Windows, and Linux are targeted; the [CI workflow](.github/workflows/rust.yml) covers all three. GPU compatibility and visual results require testing on real hardware.
 
+![Beaver3D workspace showing a character model, material controls, and the animation timeline](docs/Screenshot%202026-11-26%20074424.png)
+
 ## Rendering comparison
 
 <table>
