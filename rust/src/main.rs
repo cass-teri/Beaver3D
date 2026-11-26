@@ -7,6 +7,7 @@ mod document;
 mod editor_lights;
 mod emitters;
 mod environment_sampling;
+mod fbx;
 mod goz;
 mod gpu;
 mod imager;

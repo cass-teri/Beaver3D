@@ -9,6 +9,7 @@ pub(crate) const SCENE_FORMATS: &[(&str, SceneFormat)] = &[
     ("blend", SceneFormat::Sdk),
     ("spp", SceneFormat::Sdk),
     ("obj", SceneFormat::Obj),
+    ("fbx", SceneFormat::Fbx),
     ("goz", SceneFormat::GoZ),
     ("GoZ", SceneFormat::GoZ),
     ("beavergoz", SceneFormat::GoZList),
@@ -18,6 +19,7 @@ pub(crate) const SCENE_FORMATS: &[(&str, SceneFormat)] = &[
 pub(crate) enum SceneFormat {
     Sdk,
     Obj,
+    Fbx,
     GoZ,
     GoZList,
     Project,
@@ -45,6 +47,9 @@ impl SceneFormat {
             }
             Self::Obj => {
                 obj::load(path).map(|(document, warnings)| (document, settings(), warnings))
+            }
+            Self::Fbx => {
+                fbx::load(path).map(|(document, warnings)| (document, settings(), warnings))
             }
             _ => unreachable!("Handled by the dedicated scene loaders"),
         }
@@ -80,6 +85,12 @@ impl Document {
         }
         models::ensure(self);
         let offset = self.materials.len();
+        for animation in &mut incoming.animations {
+            for (_, slot) in &mut animation.slots {
+                *slot += offset;
+            }
+        }
+        self.animations.extend(incoming.animations);
         for triangle in &mut incoming.triangles {
             triangle.material += offset;
         }
@@ -133,7 +144,7 @@ impl BeaverApp {
     pub(crate) fn open_scene(&mut self, path: PathBuf, append: bool) {
         let Some(format) = SceneFormat::detect(&path) else {
             self.status =
-                "Choose a USD, Blender, Painter, OBJ, GoZ, GoZ transfer list, or Beaver3D project."
+                "Choose a USD, Blender, Painter, OBJ, FBX, GoZ, GoZ transfer list, or Beaver3D project."
                     .into();
             return;
         };
@@ -159,7 +170,7 @@ impl BeaverApp {
             SceneFormat::GoZList => self.start_local_import(append, move || {
                 goz::read_transfer(goz::object_paths(&path)?).map(LocalScene::GoZ)
             }),
-            SceneFormat::Obj | SceneFormat::Project => {
+            SceneFormat::Obj | SceneFormat::Fbx | SceneFormat::Project => {
                 self.start_local_import(append, move || {
                     let (mut doc, settings, warnings) = format.load(&path)?;
                     if append {
@@ -533,6 +544,50 @@ def Mesh "Triangle" {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
+    }
+
+    #[test]
+    fn imports_and_appends_obj_and_fbx_with_their_materials_and_warnings() {
+        let temp = tempfile::tempdir().unwrap();
+        let obj = temp.path().join("Prop.obj");
+        fs::write(
+            temp.path().join("Prop.mtl"),
+            "newmtl Red\nKd 0.8 0.1 0.1\nmap_Kd lost.png\n",
+        )
+        .unwrap();
+        fs::write(
+            &obj,
+            "mtllib Prop.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Red\nf 1 2 3\n",
+        )
+        .unwrap();
+        let fbx = temp.path().join("Panel.FBX");
+        fs::write(
+            &fbx,
+            "; FBX 7.4.0 project file\nObjects:  {\n\tGeometry: 1, \"Geometry::P\", \"Mesh\" {\n\
+             \t\tVertices: *9 {\n\t\t\ta: 0,0,0,100,0,0,0,100,0\n\t\t}\n\
+             \t\tPolygonVertexIndex: *3 {\n\t\t\ta: 0,1,-3\n\t\t}\n\t}\n\
+             \tModel: 2, \"Model::P\", \"Mesh\" {\n\t}\n}\n\
+             Connections:  {\n\tC: \"OO\",2,0\n\tC: \"OO\",1,2\n}\n",
+        )
+        .unwrap();
+        assert_eq!(SceneFormat::detect(&fbx), Some(SceneFormat::Fbx));
+
+        let mut app = crate::model_editor::tests::app();
+        app.open_scene(obj.clone(), false);
+        app.finish_local_import();
+        assert_eq!(app.doc.name, "Prop");
+        assert_eq!(app.doc.materials[0]["name"], "Red");
+        assert!(app.assets.warnings.iter().any(|w| w.contains("lost.png")));
+        assert!(app.status.contains("asset warnings"), "{}", app.status);
+
+        let count = app.doc.triangles.len();
+        app.open_scene(fbx, true);
+        app.finish_local_import();
+        assert_eq!(app.doc.triangles.len(), count + 1);
+        // FBX centimeters become meters.
+        assert_eq!(app.doc.triangles.last().unwrap().positions[1], [1., 0., 0.]);
+        let models = models::all(&app.doc);
+        assert_eq!(models.last().unwrap().name, "Panel");
     }
 
     #[test]

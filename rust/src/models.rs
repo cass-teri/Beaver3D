@@ -107,8 +107,20 @@ pub fn assign(doc: &mut Document, id: u64, name: String) {
             }
         }
     }
+    // Hidden animated meshes still need membership, so later visibility keys
+    // inherit the imported model's placement and deletion behavior.
+    for animation in &doc.animations {
+        for (_, slot) in &animation.slots {
+            used[*slot] = true;
+        }
+    }
     if !low.iter().all(|v| v.is_finite()) {
-        return;
+        if doc.animations.is_empty() {
+            return;
+        }
+        let (center, extent) = doc.bounds();
+        low = sub(center, [extent * 0.5; 3]);
+        high = add(center, [extent * 0.5; 3]);
     }
     let model = Model {
         id,

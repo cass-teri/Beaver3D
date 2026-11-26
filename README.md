@@ -25,7 +25,7 @@ Scene and reference artwork by Nikie Monteleone, from the [OpenPBR Shader Playgr
 
 ## Features
 
-- USD and OBJ import, with optional Blender and Substance 3D Painter bridges.
+- USD, OBJ and FBX import, with optional Blender and Substance 3D Painter bridges.
 - OpenPBR materials, HDR environment lighting, editable studio lights, and scene cameras.
 - Progressive CPU/GPU path tracing, denoising, render regions, and renderer presets.
 - PNG and OpenEXR output, rendering passes, and a Painted Cinema look.

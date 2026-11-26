@@ -64,7 +64,14 @@ impl Sampling {
         }
         let time = document.usd.as_ref().and_then(|usd| usd["time"].as_f64());
         let bits = time.filter(|time| *time != 0.).unwrap_or(0.).to_bits();
-        (bits as u32) ^ ((bits >> 32) as u32).wrapping_mul(0x9e3779b9)
+        let seed = (bits as u32) ^ ((bits >> 32) as u32).wrapping_mul(0x9e3779b9);
+        document.animations.iter().fold(seed, |seed, clip| {
+            let bits = (clip.frame / clip.fps).to_bits();
+            seed.rotate_left(7)
+                ^ (bits as u32)
+                ^ ((bits >> 32) as u32).wrapping_mul(0x9e3779b9)
+                ^ (clip.take as u32).wrapping_mul(0x85ebca6b)
+        })
     }
 }
 

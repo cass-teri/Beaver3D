@@ -961,6 +961,7 @@ impl BeaverApp {
                 None
             },
             usd: self.doc.usd.clone(),
+            animations: self.doc.animations.clone(),
             usd_source: None,
         };
         let mut options = self.output_options();

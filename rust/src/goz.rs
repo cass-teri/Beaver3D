@@ -282,6 +282,7 @@ fn read(path: &Path) -> Result<(Document, Vec<String>), String> {
         appended_models: vec![],
         environment: None,
         usd: None,
+        animations: Vec::new(),
         usd_source: None,
     };
     document.validate()?;
@@ -397,6 +398,19 @@ impl BeaverApp {
                     false
                 }
             });
+            for animation in &mut combined.animations {
+                animation.slots.retain_mut(|(_, slot)| {
+                    if let Some(new_slot) = remap[*slot] {
+                        *slot = new_slot;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+            combined
+                .animations
+                .retain(|animation| !animation.slots.is_empty());
             if !append && !existing {
                 combined.usd = None;
                 combined.usd_source = None;

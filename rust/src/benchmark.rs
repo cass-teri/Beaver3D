@@ -59,6 +59,7 @@ pub fn run(target: usize) -> Result<(), String> {
         triangles,
         environment: None,
         usd: None,
+        animations: Vec::new(),
         usd_source: None,
     };
     doc.validate()?;

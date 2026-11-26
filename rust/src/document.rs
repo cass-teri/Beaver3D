@@ -70,6 +70,8 @@ pub struct Document {
     pub name: String,
     pub materials: Vec<Value>,
     pub triangles: Vec<Triangle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) animations: Vec<crate::fbx::animation::Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub framing_bounds: Option<(V3, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -148,6 +150,15 @@ pub fn set_input(m: &mut Value, key: &str, v: V3) {
 }
 impl Document {
     pub(crate) fn remove_material_geometry(&mut self, index: usize) {
+        for animation in &mut self.animations {
+            animation.slots.retain(|(_, slot)| *slot != index);
+            for (_, slot) in &mut animation.slots {
+                if *slot > index {
+                    *slot -= 1;
+                }
+            }
+        }
+        self.animations.retain(|a| !a.slots.is_empty());
         self.triangles.retain(|t| t.material != index);
         for triangle in &mut self.triangles {
             if triangle.material > index {
@@ -172,8 +183,15 @@ impl Document {
         if self.format_version != 1 {
             return Err("Unsupported portable mesh version".into());
         }
-        if self.triangles.is_empty() || self.materials.is_empty() {
+        if (self.triangles.is_empty() && self.animations.is_empty()) || self.materials.is_empty() {
             return Err("Project contains no mesh or materials".into());
+        }
+        if self
+            .animations
+            .iter()
+            .any(|a| !a.valid(self.materials.len()))
+        {
+            return Err("Invalid FBX animation data".into());
         }
         if self.environment.as_ref().is_some_and(|e| !e.valid_name()) {
             return Err("Invalid environment asset filename".into());
@@ -261,6 +279,7 @@ impl Document {
             triangles,
             environment: None,
             usd: None,
+            animations: Vec::new(),
             usd_source: None,
             framing_bounds: None,
             appended_models: Vec::new(),

@@ -757,6 +757,7 @@ pub(crate) fn document(
         appended_models: Vec::new(),
         environment: None,
         usd: None,
+        animations: Vec::new(),
         usd_source: None,
     };
     document.validate()?;

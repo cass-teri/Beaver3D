@@ -64,6 +64,7 @@ cp ../LICENSE ../THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 cp licenses/*.txt "$app/Contents/Resources/licenses/"
 cp vendor/glm/LICENSE "$app/Contents/Resources/licenses/GLM.txt"
 cp vendor/openpbr/LICENSE "$app/Contents/Resources/licenses/OpenPBR.txt"
+cp licenses/rust-supplemental/ufbx/LICENSE.txt "$app/Contents/Resources/licenses/Ufbx.txt"
 # Build all standard and Retina icon sizes from the approved artwork.
 build_icon() {
     source="$1"

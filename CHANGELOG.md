@@ -11,11 +11,15 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 - GPU ray traversal stops at fully opaque materials without opacity maps, without reading their opacity, metalness or transmission maps.
 - GPU haze lighting, ground shadows and Painted Cinema lighting no longer trace shadow rays for disabled or unlit studio lights. Naga evaluates both operands of `&&` and `||`, so these tests now use nested branches.
 
-### OBJ import
+### OBJ and FBX import
 
+- FBX import: **Import scene** and **Append model** read binary and ASCII FBX 7.x files, with model hierarchies, pivots and geometric transforms, unit and axis conversion to meters and Y up, two UV sets, per-polygon materials, Phong/Lambert and common 3ds Max/Maya PBR material values, and embedded or external textures.
 - OBJ import reads MTL material libraries, including the PBR extensions, textures with offset/scale options, cutout opacity, glass, emission and normal maps.
 - OBJ faces with concave outlines are ear-clipped instead of fanned. Smoothing groups produce smooth normals for files without them, and per-vertex colors are imported. UTF-16 files and missing texture coordinates or normals no longer stop an import.
 - Texture paths written on another computer resolve by file name in the model's folder and its subfolders, ignoring case. TGA, BMP and DDS maps are converted to PNG.
+- FBX animation sources survive portable-project saves and appends; changing frames preserves material edits and model placement. FBX RGB vertex colors now modulate base color.
+- FBX grayscale bump maps and authored normal-map strength are baked into tangent normal textures for the raster, CPU and GPU renderers. Normal and bump detail sharing UV placement are combined.
+- Missing textures, unsupported maps and skipped cameras or lights are listed under **Asset warnings**. FBX 6 and older files continue to request a re-export.
 
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 

@@ -582,7 +582,7 @@ Radiance `.hdr` environments retain floating-point values above one. PNG/JPEG/TI
 ## Working features
 
 - Orbit, pan, dolly, frame asset, perspective/orthographic cameras, focal length, wire overlay and composition guides.
-- Triangulated OBJ import (including normals, UVs and negative indices), plus drag-and-drop of meshes and project folders. Polygon faces use fan triangulation; concave polygons should be triangulated before import. OBJ material libraries are not imported.
+- OBJ and FBX import with materials and textures (see [OBJ and FBX import](#obj-and-fbx-import)), plus drag-and-drop of meshes and project folders.
 - Material slots, search, editable base color/tint, metallic and roughness, texture maps, and quick material looks.
 - Key/fill/environment lighting, exposure, HDR environment import/rotation, and a procedural studio dome.
 - Progressive idle refinement and asynchronous path-traced PNG export at 512–4096 pixels, with square framing, transparent backgrounds, progress and cancellation.
@@ -598,7 +598,7 @@ Older portable meshes without UV1 use UV0 as a fallback. The packaged macOS app 
 
 ## Direct USD import (0.6)
 
-**Import scene** opens `.usd`, `.usda`, `.usdc`, `.usdz`, or OBJ; dropping a file works too. OpenUSD 26.11 resolves composition, references, payloads, native and point instances, visibility, material bindings and face subsets. The selected frame becomes a world-space triangle snapshot, with inverse-transpose normals, polygon triangulation, stage units/up axis and two named UV slots. USD Preview Surface and simple OpenPBR/MaterialX image connections map into the existing renderer. Missing assets and unsupported graph nodes appear in **USD scene report** in Properties.
+**Import scene** opens `.usd`, `.usda`, `.usdc`, `.usdz`, OBJ or FBX; dropping a file works too. OpenUSD 26.11 resolves composition, references, payloads, native and point instances, visibility, material bindings and face subsets. The selected frame becomes a world-space triangle snapshot, with inverse-transpose normals, polygon triangulation, stage units/up axis and two named UV slots. USD Preview Surface and simple OpenPBR/MaterialX image connections map into the existing renderer. Missing assets and unsupported graph nodes appear in **USD scene report** in Properties.
 
 Imports run in an isolated, cancellable worker. Replacing a scene clears the viewport immediately. A neutral geometry preview appears while materials continue loading. Append keeps the current scene visible. Failure or cancellation restores the previous scene. A saved project contains its render snapshot and `Source.usdz`, packaged by OpenUSD with resolved dependencies. In the scene report, choose a frame or variant and click **Apply frame / variants** to re-evaluate the retained source. USD source data survives save and reload.
 
@@ -614,6 +614,20 @@ Alternatively set `BEAVER_USD_PYTHON` to a Python 3.12 installation with `rust/t
 
 EXR environment maps are decoded to linear HDR alongside Radiance HDR. Run `python rust/tools/test_import_usd.py` with the SDK runtime for composition/instance/frame/variant/package tests. The Rust integration test imports StudioRobot (58,734 triangles, seven material slots), renders it, then saves and reopens the retained USD source.
 
+## OBJ and FBX import
+
+**Import scene** and **Append model** read Wavefront `.obj` and Autodesk `.fbx` files directly; neither needs Blender or the OpenUSD runtime. Each file becomes one model in Scene Collection, with a material slot per source material. Problems that do not stop the import, such as missing texture files, unsupported maps or skipped cameras, are listed under **Asset warnings** in Properties.
+
+**OBJ.** Faces of any size are triangulated; concave polygons are ear-clipped in their own plane. Where the file has no normals, smoothing groups (`s 1`) give smooth normals and `s off` gives flat ones. Per-vertex colors (`v x y z r g b`) are imported. Lines, points and free-form curves are skipped. OBJ has no units, so coordinates are used as written.
+
+MTL materials map to OpenPBR: `Kd`/`map_Kd` base color, `Pr`/`map_Pr` roughness, `Pm`/`map_Pm` metalness, `Ke`/`map_Ke` emission, `d`/`Tr`/`map_d` cutout opacity, `norm` and normal-map `map_Bump`/`bump`, `Ni` IOR, `Pc`/`Pcr` coat, `Ps` fuzz and `aniso`. Without `Pr`, roughness comes from `Ns`: files written by Blender use the inverse of Blender's conversion, others a Phong-to-microfacet conversion. Without `Pm`, `illum 3` materials take their metalness from `Ka`, as Blender writes them. Transparent materials with `illum` 4, 6, 7 or 9 become transmissive glass, tinted by `Tf`. A textured base color ignores `Kd`, as in Blender. Map `-o`, `-s` and `-imfchan` options apply; `-bm` strength does not. Grayscale bump (height) maps, `map_Ks`, `map_Ns` and `disp` are reported and skipped.
+
+**FBX.** Binary and ASCII FBX 7.x files (FBX 2011 and newer) are read. Model hierarchies are flattened to world space, including FBX pivots, pre- and post-rotation, rotation order and geometric transforms; mirrored models keep outward normals. Geometry is converted to meters, Y up, using the file's unit and axis settings. Authored normals, two UV sets, per-polygon materials and RGB vertex colors are kept; vertex colors multiply the base material color. Meshes without normals are smoothed by smoothing group. Instanced meshes import once per instance, and hidden models are omitted while hidden.
+
+Materials use Phong and Lambert values (diffuse, shininess, opacity and emission) and the base color, metalness, roughness and emission of 3ds Max PBR and Physical materials and Maya Stingray and Arnold materials. Textures connected to base color, normal, bump, roughness, metalness, opacity and emission are imported, whether embedded in the FBX or stored beside it. Files written by Blender also follow its conventions for metalness and roughness. Specular/glossiness materials are approximated as metal/roughness. Grayscale bump maps become tangent normal maps with linear height samples, wrapped central differences and the authored `BumpFactor`; height strength uses UV-space units. `NormalMapFactor`, common PBR normal-strength properties, and Blender's `BumpFactor` scale normal-map X/Y slopes. Converted maps retain UV placement and are embedded in the project. Normal and bump detail are combined when both use the same UV placement; differing placements retain the normal map and report the skipped map. Imported normal strength is baked into the texture, so all render backends agree.
+
+**Textures.** Map paths written on another computer still resolve. Beaver3D tries the path as written, then relative to the model, then the file name, ignoring case, beside the model, in its immediate subfolders (such as `textures/`) and in an FBX `<name>.fbm` folder. TGA, BMP and DDS (DXT1/3/5) maps are converted to PNG on import; PNG, JPEG, TIFF, HDR and EXR maps are kept as they are. Imported maps are embedded in saved projects.
+
 ## Verify
 
 ```sh
@@ -621,7 +635,7 @@ cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
-Project fixtures live under `tests/fixtures/`. Tests exercise material/UV0/UV1 interchange, embedded texture metadata, HDR file preservation, native-archive-free reopening, packed channels and color conversion, UV sampling, normal/cutout rendering, environment rotation/transparency, project round trips, malformed geometry and OBJ indices.
+Project fixtures live under `tests/fixtures/`. Tests exercise material/UV0/UV1 interchange, embedded texture metadata, HDR file preservation, native-archive-free reopening, packed channels and color conversion, UV sampling, normal/cutout rendering, environment rotation/transparency, project round trips, malformed geometry, OBJ/MTL and FBX import.
 
 Renderer tests also cover BVH/brute-force agreement, parallel rays, BSDF reciprocity and sampled energy, indirect color bounce, cutout shadows, emission, camera projection, deterministic accumulation, alpha encoding and cancellation before/after progress. The app has been visually checked reaching its preview sample target on macOS.
 
@@ -726,7 +740,7 @@ falloff. Disable it with Enabled when required.
 ### Append models
 
 **Import scene** and **Append model** accept USD, Blender `.blend`, Painter `.spp`,
-OBJ, GoZ meshes and `.beavergoz` transfer lists. Use **Open project** or **Append
+OBJ, FBX, GoZ meshes and `.beavergoz` transfer lists. Use **Open project** or **Append
 project** for `.beaver` projects. Both GoZ modes support selecting multiple
 SubTools and, on macOS, reading the latest ZBrush transfer. Import updates
 linked SubTools. Append adds independent copies, even when the same SubTool
@@ -736,7 +750,7 @@ bindings; models with the same origin may overlap. The current camera, studio
 settings, lights and environment are preserved. Press **F / Frame asset** to
 frame all models after appending.
 
-USD/Blender/Painter append jobs install only a complete validated import, so
+USD/Blender/Painter/OBJ/FBX append jobs install only a complete validated import, so
 cancelling or failing leaves the existing scene intact. Appended names appear
 in the Scene Collection. Saving a `.beaver` project retains the combined mesh,
 materials, textures, light edits and framing. The original USD source is retained

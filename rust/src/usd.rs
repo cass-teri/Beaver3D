@@ -572,6 +572,7 @@ pub(crate) fn load_snapshot(
             EnvironmentFile::load(dir)?
         },
         usd: Some(header["usd"].clone()),
+        animations: Vec::new(),
         usd_source: if header_name == "Geometry.json" {
             None
         } else {

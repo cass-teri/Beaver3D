@@ -34,6 +34,8 @@ The adapted numeric table is distributed under the same CC BY-SA 4.0 license. Be
 
 ## Downloaded runtimes and package dependencies
 
+FBX animation, skinning and blend-shape evaluation uses [ufbx-rust 0.11.5](https://github.com/ufbx/ufbx-rust), including its native ufbx evaluator, under the MIT alternative. Copyright (c) 2020 Samuli Raivio. The exact dependency is pinned in `rust/Cargo.lock`; its [retained license](rust/licenses/rust-supplemental/ufbx/LICENSE.txt) is included by Windows and macOS packaging.
+
 Windows builds use Microsoft DXC v1.8.2505.1, downloaded by `rust/tools/setup_dxc_runtime.py` with a pinned archive checksum. DXC is not vendored in this source tree. Distribute its `dxcompiler.dll`, `dxil.dll`, and complete `dxc-licenses/` directory together; the included release notes identify component-specific licenses.
 
 The bundled OpenUSD runtime includes CPython, OpenUSD, OpenColorIO, NumPy, Pillow, PyPNG, and their dependencies. Runtime setup retains the packages' license metadata; macOS and Windows packaging copy the selected runtime tree. Retain that metadata and the Python distribution's license files in binary packages.
