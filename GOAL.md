@@ -126,6 +126,7 @@ References [Adaptive Sampling](https://docs.otoy.com/standaloneSE/AdaptiveSampli
   - [x] ACES/OCIO
   - [x] Camera response curves (sRGB, Gamma 2.2, Gamma 1.8)
   - [x] LUTs
+    - [x] Add Warm Film, Cool Cinematic, Teal & Orange, Soft Pastel, and High Contrast creative `.cube` assets with loading instructions.
   - [x] White balance
   - [x] Gamma
   - [x] Saturation

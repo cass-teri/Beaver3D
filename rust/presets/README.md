@@ -62,3 +62,9 @@ OpenUSD/OpenColorIO Python runtime:
 ```sh
 python rust/tools/create_openpbr_playground_preset.py
 ```
+
+## Creative color LUTs
+
+The [luts](luts/README.md) directory contains five creative `.cube` looks:
+Warm Film, Cool Cinematic, Teal & Orange, Soft Pastel, and High Contrast.
+Load them with **Output -> Imager -> Load LUT...** and adjust **LUT strength**.
