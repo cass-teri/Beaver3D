@@ -824,6 +824,7 @@ pub(crate) mod tests {
             shutter_geometry: None,
             preview_job: None,
             output_job: None,
+            sequence_export: Default::default(),
             output_texture: None,
             output_image: None,
             output_alpha: None,

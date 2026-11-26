@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+python3 tools/setup_ffmpeg_runtime.py
 python3 tools/setup_usd_runtime.py
 cargo build --release --locked
 app="../dist/Beaver3D.app"
@@ -58,6 +59,8 @@ cat > "$app/Contents/Info.plist.next" <<'PLIST'
 PLIST
 mv -f "$app/Contents/Info.plist.next" "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources/OpenUSD"
+mkdir -p "$app/Contents/Resources/FFmpeg"
+cp -p .runtime/ffmpeg/* "$app/Contents/Resources/FFmpeg/"
 cp licenses/Adobe-OpenPBR.txt licenses/Tabler-Icons.txt "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/licenses"
 cp ../LICENSE ../THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"

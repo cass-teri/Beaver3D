@@ -121,6 +121,7 @@ python rust/tools/setup_dxc_runtime.py
 ```
 
 ```sh
+python rust/tools/setup_ffmpeg_runtime.py
 cargo run --release --locked --manifest-path rust/Cargo.toml
 ```
 
@@ -628,7 +629,26 @@ Materials use Phong and Lambert values (diffuse, shininess, opacity and emission
 
 **FBX animation.** Transform curves, animation layers, skinning and progressive blend shapes are evaluated at the file's frame rate. Animated files open at the beginning of their first take. The bottom **animation console** shows one track per animated model: its take as a clip, keyframe markers read from the take's curves and, when expanded, one row of keys per animated node. One playhead drives every track; each track keeps its own take and holds its first or last pose outside it. **M** mutes a track so it holds its pose, and **S** solos it. The primary track (highlighted; click another track's name to change it) sets the frame rate, ruler and In/Out range. The transport plays forwards or backwards at ¼× to 2× speed, once, looping or ping-pong between In and Out, and steps whole frames; the display shows the frame number and SMPTE timecode. Click or drag on the ruler or a lane to scrub whole frames (hold Alt for fractional frames), drag the ruler's brackets to set In and Out, use Ctrl + wheel to zoom and Shift + wheel or middle-drag to pan. Keyboard: Space plays, Shift + Space plays backwards, ←/→ step a frame, and Home/End or Shift + ←/→ jump to In/Out. Each track evaluates geometry in its own background worker; fast scrubbing coalesces to the latest frame. The viewport uses its navigation renderer during playback and resumes progressive refinement when paused. Authored visibility changes can hide or reveal complete meshes. Imported cameras, lights, curves and NURBS surfaces are still skipped. External geometry caches and rig constraints require baked geometry/animation. FBX 6 and older files continue to show the re-export error.
 
-**Render sequence…** renders the primary track's In–Out range with a positive integer step, evaluating every live (unmuted or soloed) track at each frame, using the current final-render camera, materials, lighting, backend, resolution, sampling and crop. Each frame gets evaluated geometry and an independent render accumulation. PNG is display-referred; checking **EXR** exports scene-linear RGBA (Info Channel sequences use PNG). Output goes into a new `Beaver3D-animation-*` subfolder of the chosen folder, with numbered images and `sequence.json` recording the source frame rate, stepped playback rate and the rendered tracks. Existing frames are protected. Cancellation keeps completed frames. Automatic FBX shutter motion blur and video encoding are not provided; captured still-frame shutter geometry is cleared for sequences.
+**Render sequence…** renders the primary track's In–Out range with a positive integer step, evaluating every live (unmuted or soloed) track at each frame, using the current final-render camera, materials, lighting, backend, resolution, sampling and crop. Each frame gets evaluated geometry and an independent render accumulation. PNG is display-referred; checking **EXR** exports scene-linear RGBA (Info Channel sequences use PNG). Output goes into a new `Beaver3D-animation-*` subfolder of the chosen folder, with numbered images and `sequence.json` recording the source frame rate, stepped playback rate and the rendered tracks. Existing frames are protected. Cancellation keeps completed frames. Automatic FBX shutter motion blur is not provided; captured still-frame shutter geometry is cleared for sequences.
+
+**Sequence Export** opens automatically after a sequence completes. Choose **MP4
+(H.264)** or **Animated GIF**, adjust FPS and width, then click **Export…**. Height
+follows the source aspect ratio; MP4 pads odd dimensions to even pixel counts.
+The default FPS comes from the sequence metadata, including its render step.
+**Choose sequence folder…** loads an older Beaver3D render folder with its
+`sequence.json`; incomplete sequences identify the missing frame. GIF supports
+looping or one playback, with delays rounded to 10 ms (100 FPS maximum).
+PNG retains its rendered display colors. Linear EXR uses the current scene's
+display settings; load the original scene and display preset to reproduce its
+look. Transparent pixels are composited over black. Encoding runs in the
+background with progress and cancellation. A complete export is committed only
+after successful encoding, and existing files are protected.
+
+FFmpeg is included beside development builds and in Windows/macOS packages;
+users do not need to install an encoder. Before a direct Cargo build, run
+`python rust/tools/setup_ffmpeg_runtime.py` once. The setup script verifies
+pinned platform downloads and retains provenance, licenses and FFmpeg source
+under `.runtime/ffmpeg/`; the packaging scripts provision it automatically.
 
 Animation sources, take selections, frame numbers and material-slot mappings are retained in portable projects. Appended animated models become separate console tracks. Frame changes preserve material edits, model placement, other models, studio lights and image layers. Camera framing remains fixed while playing; use **Frame all models** to reframe the current pose. Vertex-color encoding uses explicit layer `ColorSpace` metadata when present, otherwise Blender's default sRGB convention and linear colors for other exporters; vertex alpha is not imported.
 

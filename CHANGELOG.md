@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a dockable **Sequence Export** panel for rendered PNG and linear EXR sequences, with H.264 MP4 and animated GIF output, editable frame rate and width, GIF looping, background progress and cancellation, and protected output files. Completed renders load automatically; older sequence folders can be selected. FFmpeg is provisioned with pinned checksums and bundled with builds and Windows/macOS packages.
+
 Rendering speed work that keeps the converged image unchanged. Timing on real GPUs is still pending.
 
 - GPU final renders no longer stop to publish a progress preview at every tile flush. Previews follow the 250 ms export interval whatever "Samples per tile flush" is set to. With the OpenPBR Playground preset (flush 16, 4096 samples, 2048 px) this removes 3,072 synchronous tile readbacks and display conversions per render.

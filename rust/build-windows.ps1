@@ -22,6 +22,8 @@ try {
     $redistVersion = (Get-Content -LiteralPath (Join-Path $visualStudio 'VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt')).Trim()
     $redist = Join-Path $visualStudio "VC/Redist/MSVC/$redistVersion/x64/Microsoft.VC143.CRT"
     if (-not $SkipBuild) {
+        python tools/setup_ffmpeg_runtime.py
+        if ($LASTEXITCODE -ne 0) { throw 'FFmpeg setup failed.' }
         python tools/setup_dxc_runtime.py
         if ($LASTEXITCODE -ne 0) { throw 'DXC setup failed.' }
         python tools/setup_usd_runtime.py

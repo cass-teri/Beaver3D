@@ -78,6 +78,7 @@ def main():
     for name in ('dxcompiler.dll', 'dxil.dll'):
         copy(profile / name, stage / name)
     shutil.copytree(profile / 'dxc-licenses', stage / 'dxc-licenses')
+    shutil.copytree(profile / 'runtime/ffmpeg', stage / 'runtime/ffmpeg')
     runtime = ROOT / '.runtime'
     info = json.loads((runtime / 'runtime.json').read_text(encoding='utf-8'))
     prefix = (runtime / info['prefix']).resolve()
@@ -105,7 +106,7 @@ def main():
     count = rust_notices(stage / 'licenses/rust')
     readme = f'''Beaver3D {version} - Windows x64 Preview
 
-Launch Beaver3D from the Start menu. No separate Python, USD SDK, DXC,
+Launch Beaver3D from the Start menu. No separate Python, USD SDK, DXC, FFmpeg,
 Visual Studio, or Rust installation is required. Internet is not required.
 The installer installs for the current user without administrator access.
 
@@ -121,7 +122,7 @@ Uninstall from Windows Settings > Apps; user projects are not removed.
 
 Issues: https://github.com/cass-teri/Beaver3D/issues
 Licensing: LICENSE, THIRD_PARTY_NOTICES.md, licenses/, dxc-licenses/,
-runtime/python/LICENSE.txt and Python package *.dist-info directories.
+runtime/python/LICENSE.txt, Python package *.dist-info directories, and runtime/ffmpeg/.
 The Rust inventory includes {count} resolved dependencies, including build
 and test dependencies, to retain their complete distributed notices.
 '''

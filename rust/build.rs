@@ -23,6 +23,7 @@ fn fingerprint(path: &Path, hash: &mut DefaultHasher) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     stage_dxc()?;
+    stage_ffmpeg()?;
     embed_windows_icon()?;
     build_openpbr()?;
     let mut hash = DefaultHasher::new();
@@ -31,6 +32,40 @@ fn main() -> io::Result<()> {
         fingerprint(Path::new(path), &mut hash)?;
     }
     println!("cargo:rustc-env=BEAVER_RENDER_BUILD={:016x}", hash.finish());
+    Ok(())
+}
+
+fn stage_ffmpeg() -> io::Result<()> {
+    let root = Path::new(".runtime/ffmpeg");
+    println!("cargo:rerun-if-changed=.runtime/ffmpeg");
+    let os = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => "Windows",
+        Ok("macos") => "Darwin",
+        Ok("linux") => "Linux",
+        _ => return Err(io::Error::other("Unsupported FFmpeg target OS")),
+    };
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo target arch");
+    let expected = format!("imageio-ffmpeg-0.6.0/{os}/{arch}");
+    if fs::read_to_string(root.join("VERSION")).ok().as_deref() != Some(&expected) {
+        return Err(io::Error::other(
+            "Pinned FFmpeg runtime missing or wrong architecture. Run python rust/tools/setup_ffmpeg_runtime.py from the repository root.",
+        ));
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let destination = out
+        .ancestors()
+        .nth(3)
+        .expect("Cargo profile directory")
+        .join("runtime/ffmpeg");
+    fs::create_dir_all(&destination)?;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            let target = destination.join(entry.file_name());
+            copy_if_changed(&entry.path(), &target)?;
+            fs::set_permissions(target, entry.metadata()?.permissions())?;
+        }
+    }
     Ok(())
 }
 

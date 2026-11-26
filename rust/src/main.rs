@@ -31,6 +31,7 @@ mod post_process;
 mod preferences;
 mod render_controls;
 mod render_job;
+mod sequence_export;
 mod shader_presets;
 #[cfg(target_os = "macos")]
 mod spacemouse;
@@ -108,6 +109,7 @@ struct BeaverApp {
     shutter_geometry: Option<std::sync::Arc<pathtrace::motion::Geometry>>,
     preview_job: Option<render_job::RenderJob>,
     output_job: Option<render_job::RenderJob>,
+    sequence_export: sequence_export::PanelState,
     output_texture: Option<egui::TextureHandle>,
     output_image: Option<egui::ColorImage>,
     output_alpha: Option<Vec<u8>>,
@@ -195,6 +197,7 @@ impl BeaverApp {
             shutter_geometry: None,
             preview_job: None,
             output_job: None,
+            sequence_export: Default::default(),
             output_texture: None,
             output_image: None,
             output_alpha: None,
@@ -746,6 +749,7 @@ impl eframe::App for BeaverApp {
             }
         }
         self.poll_render(ctx);
+        self.poll_sequence_export(ctx);
         self.poll_timeline(ctx);
         if let Some(mut preview) = self.usd_job.as_ref().and_then(|job| job.take_preview()) {
             self.preferences.apply_output(&mut preview.settings);

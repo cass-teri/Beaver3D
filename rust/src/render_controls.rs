@@ -1177,6 +1177,9 @@ impl BeaverApp {
                     self.output_image = Some(image);
                     self.output_alpha = job.take_final_alpha();
                     self.output_linear = job.take_final_linear();
+                    if let Some(directory) = &job.sequence_directory {
+                        self.load_export_sequence(directory);
+                    }
                     self.status = format!(
                         "Render complete ({} samples / {})",
                         job.samples(),

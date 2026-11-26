@@ -34,6 +34,19 @@ The adapted numeric table is distributed under the same CC BY-SA 4.0 license. Be
 
 ## Downloaded runtimes and package dependencies
 
+Image-sequence encoding uses FFmpeg as a separate executable, provisioned from
+the checksum-pinned imageio-ffmpeg 0.6.0 wheels by
+`rust/tools/setup_ffmpeg_runtime.py`. Windows and macOS use FFmpeg 7.1; Linux
+uses 7.0.2. These builds include GPL components such as libx264; the ImageIO
+wrapper's BSD license does not replace the encoder's license. Builds and
+packages retain the encoder's `COPYING` files, `LICENSE.md`, credits, the ImageIO
+license, configuration, checksums, source archive, and provider links in
+`runtime/ffmpeg/` (macOS: `Contents/Resources/FFmpeg/`). Keep these with the
+executable. The bundled FFmpeg source archive excludes external libraries;
+before publicly distributing the encoder, supply complete corresponding source
+for its exact linked libraries and build scripts as well. See each runtime's
+`NOTICE.txt` and `provenance.json` for its source and binary provenance.
+
 FBX animation, skinning and blend-shape evaluation uses [ufbx-rust 0.11.5](https://github.com/ufbx/ufbx-rust), including its native ufbx evaluator, under the MIT alternative. Copyright (c) 2020 Samuli Raivio. The exact dependency is pinned in `rust/Cargo.lock`; its [retained license](rust/licenses/rust-supplemental/ufbx/LICENSE.txt) is included by Windows and macOS packaging.
 
 Windows builds use Microsoft DXC v1.8.2505.1, downloaded by `rust/tools/setup_dxc_runtime.py` with a pinned archive checksum. DXC is not vendored in this source tree. Distribute its `dxcompiler.dll`, `dxil.dll`, and complete `dxc-licenses/` directory together; the included release notes identify component-specific licenses.

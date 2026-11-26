@@ -42,6 +42,12 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
 
 ## Renderer scope
 
+- [x] Assemble rendered image sequences into GIF and movies.
+  - [x] Add a dockable Sequence Export panel with automatic loading after rendering and selection of older sequence folders.
+  - [x] Export PNG and linear EXR sequences to H.264 MP4 or GIF with editable FPS, aspect-preserving resolution, and GIF looping.
+  - [x] Stream frames to a bundled, checksum-pinned FFmpeg in the background with progress, cancellation, and protected output files; integrate Windows/macOS packaging and CI provisioning.
+  - [x] Pass all 212 enabled Rust tests (19 environment-dependent tests ignored), including real GIF/H.264 encoding, EXR conversion, timing, frame order, cancellation, output protection, and relocated encoder lookup; build the Windows release application with its bundled encoder.
+
 Use OctaneRender Standalone's render-target controls as the comparison baseline.
 Beaver3D already has raster preview, CPU/GPU path tracing, a shared bounce
 limit, CPU glass caustics, denoising, two display curves, and transparent

@@ -37,6 +37,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r tools/requirements-usd.txt
+      - run: python tools/setup_ffmpeg_runtime.py
       - if: runner.os == 'Windows'
         run: python tools/setup_dxc_runtime.py
       - name: Select OpenUSD runtime

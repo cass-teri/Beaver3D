@@ -12,11 +12,12 @@ pub(crate) enum Panel {
     Material,
     Renderer,
     Output,
+    SequenceExport,
     Presets,
 }
 
 impl Panel {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Project,
         Self::Asset,
         Self::Scene,
@@ -25,6 +26,7 @@ impl Panel {
         Self::Material,
         Self::Renderer,
         Self::Output,
+        Self::SequenceExport,
         Self::Presets,
     ];
 
@@ -38,6 +40,7 @@ impl Panel {
             Self::Material => "Material",
             Self::Renderer => "Renderer",
             Self::Output => "Output",
+            Self::SequenceExport => "Sequence Export",
             Self::Presets => "Presets",
         }
     }
@@ -52,6 +55,7 @@ impl Panel {
             Self::Material => Icon::Material,
             Self::Renderer => Icon::Presets,
             Self::Output => Icon::Output,
+            Self::SequenceExport => Icon::Animation,
             Self::Presets => Icon::Presets,
         }
     }
@@ -116,13 +120,18 @@ impl PanelLayout {
         if self.left == [Panel::Asset, Panel::Scene, Panel::Project] {
             self.left.rotate_right(1);
         }
-        if self.left.contains(&Panel::Renderer) || self.right.contains(&Panel::Renderer) {
-            return self;
-        }
-        for panels in [&mut self.left, &mut self.right] {
-            if let Some(index) = panels.iter().position(|&panel| panel == Panel::Material) {
-                panels.insert(index + 1, Panel::Renderer);
-                break;
+        for (new, after) in [
+            (Panel::Renderer, Panel::Material),
+            (Panel::SequenceExport, Panel::Output),
+        ] {
+            if self.left.contains(&new) || self.right.contains(&new) {
+                continue;
+            }
+            for panels in [&mut self.left, &mut self.right] {
+                if let Some(index) = panels.iter().position(|&panel| panel == after) {
+                    panels.insert(index + 1, new);
+                    break;
+                }
             }
         }
         self
@@ -338,6 +347,7 @@ impl BeaverApp {
             }
             Panel::Renderer => self.renderer_panel(ui),
             Panel::Output => self.output_panel(ui),
+            Panel::SequenceExport => self.sequence_export_panel(ui),
             Panel::Presets => self.studio_preset_menu(ui),
         }
     }
@@ -350,7 +360,7 @@ impl Panel {
             Self::Project | Self::Presets => controls::BEAVER,
             Self::Lighting => controls::LIGHTING,
             Self::Material => controls::MATERIAL,
-            Self::Renderer | Self::Output => controls::OUTPUT,
+            Self::Renderer | Self::Output | Self::SequenceExport => controls::OUTPUT,
         }
     }
 }
@@ -363,6 +373,7 @@ mod tests {
     fn inserts_renderer_in_legacy_layout_without_resetting_custom_docks() {
         let mut layout = PanelLayout::default();
         layout.remove(Panel::Renderer);
+        layout.remove(Panel::SequenceExport);
         layout.dock(Panel::Lighting, Side::Left, Some(Panel::Scene));
         let left = layout.left.clone();
         let migrated = layout.migrate();
@@ -374,6 +385,7 @@ mod tests {
                 Panel::Material,
                 Panel::Renderer,
                 Panel::Output,
+                Panel::SequenceExport,
                 Panel::Presets
             ]
         );
@@ -385,6 +397,26 @@ mod tests {
                 .filter(|&&p| p == Panel::Renderer)
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn adds_sequence_export_beside_output_without_resetting_custom_docks() {
+        let mut layout = PanelLayout::default();
+        layout.remove(Panel::SequenceExport);
+        layout.dock(Panel::Output, Side::Left, Some(Panel::Scene));
+        let right = layout.right.clone();
+        let migrated = layout.migrate().migrate();
+        assert_eq!(migrated.right, right);
+        assert_eq!(
+            migrated.left,
+            [
+                Panel::Project,
+                Panel::Asset,
+                Panel::Output,
+                Panel::SequenceExport,
+                Panel::Scene
+            ]
         );
     }
 

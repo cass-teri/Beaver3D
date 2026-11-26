@@ -60,8 +60,13 @@ sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-d
 Run the desktop application from the repository root:
 
 ```sh
+python rust/tools/setup_ffmpeg_runtime.py
 cargo run --release --locked --manifest-path rust/Cargo.toml
 ```
+
+FFmpeg is bundled for image-sequence export to animated GIF or H.264 MP4. The
+setup script downloads a pinned encoder and its notices; packaged applications
+include it and do not require a separate FFmpeg installation.
 
 For USD import, provision the project-local OpenUSD/OpenColorIO runtime first:
 
