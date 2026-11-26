@@ -289,6 +289,36 @@ impl Drop for RenderJob {
 }
 pub(crate) const EXPORT_PREVIEW_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Export previews only show progress, so they follow the interval whatever the
+/// flush setting. A small flush must not stall a final render with readbacks.
+pub(crate) fn export_preview_due(last: Option<Instant>) -> bool {
+    last.is_none_or(|last| last.elapsed() >= EXPORT_PREVIEW_INTERVAL)
+}
+
+/// Viewport updates pause tracing while the film is converted (and, on the GPU,
+/// read back). At the default flush, wait this multiple of the previous update's
+/// cost before the next one, so updates take at most about a fifth of the time.
+const PREVIEW_COST_RATIO: u32 = 4;
+
+#[derive(Default)]
+pub(crate) struct PreviewCadence {
+    last: Option<Instant>,
+    cost: Duration,
+}
+
+impl PreviewCadence {
+    pub(crate) fn due(&self) -> bool {
+        self.last
+            .is_none_or(|last| last.elapsed() >= self.cost * PREVIEW_COST_RATIO)
+    }
+
+    pub(crate) fn published(&mut self, started: Instant) {
+        let now = Instant::now();
+        self.cost = now.saturating_duration_since(started);
+        self.last = Some(now);
+    }
+}
+
 fn export_preview_pixels(
     rect: denoise::Rect,
     stride: usize,
@@ -855,6 +885,7 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
     let styled = finish.active();
     let rect = denoise::Rect::full(request.size);
     let mut last_preview = None;
+    let mut cadence = PreviewCadence::default();
     let mut previous_flush = 0;
     state.samples.store(film.samples, Ordering::Relaxed);
     for sample in film.samples..request.samples {
@@ -885,9 +916,8 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
         if let Some(settings) = &request.info {
             if (!request.full_render || context.is_some())
                 && (final_pass
-                    || custom_flush
-                    || last_preview
-                        .is_none_or(|last: Instant| last.elapsed() >= EXPORT_PREVIEW_INTERVAL))
+                    || (custom_flush && !request.full_render)
+                    || export_preview_due(last_preview))
             {
                 let image = if request.full_render {
                     let (size, indices) = export_preview_pixels(region, request.size[0]);
@@ -964,13 +994,9 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
                     None
                 };
                 *state.image.lock().unwrap() = Some(RenderImages { raw, filtered });
+                cadence.published(started);
             }
-        } else if context.is_some()
-            && (final_pass
-                || custom_flush
-                || last_preview
-                    .is_none_or(|last: Instant| last.elapsed() >= EXPORT_PREVIEW_INTERVAL))
-        {
+        } else if context.is_some() && (final_pass || export_preview_due(last_preview)) {
             let (size, indices) = export_preview_pixels(region, request.size[0]);
             let pixels = indices.map(|index| (index, film.accumulation()[index].beauty));
             let image = film.image_from(size, pixels, &request.options);

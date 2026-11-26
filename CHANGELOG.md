@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Rendering speed work that keeps the converged image unchanged. Timing on real GPUs is still pending.
+
+- GPU final renders no longer stop to publish a progress preview at every tile flush. Previews follow the 250 ms export interval whatever "Samples per tile flush" is set to. With the OpenPBR Playground preset (flush 16, 4096 samples, 2048 px) this removes 3,072 synchronous tile readbacks and display conversions per render.
+- At the default flush, CPU and GPU viewport updates wait at least four times as long as the previous update took, keeping preview work to about a fifth of render time. Custom flush intervals, power-of-two milestones and denoiser updates keep their cadence.
+
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 
 First public Windows preview, based on application version 0.10.1.

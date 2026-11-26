@@ -228,6 +228,9 @@ speedups, and compare fixed-seed output for work that preserves the estimator.
 
 ### Path tracing throughput
 
+- [ ] Remove GPU stalls and redundant per-sample work found by reviewing the OpenPBR Playground preset, keeping the converged image unchanged.
+  - [x] Publish final-render progress previews on the 250 ms interval regardless of tile flush. At the default flush, limit CPU and GPU viewport updates to about a fifth of render time.
+  - [ ] Time a Playground final render on the RTX 3080 Ti before and after.
 - [ ] Keep the GPU queued between resident-scene batches. [Scene upload](rust/src/gpu/mod.rs#L1100) waits after every image, and [tracing](rust/src/gpu/mod.rs#L1176) submits and waits for every sample batch, even between image updates.
   - [ ] Batch uploads and allow a bounded number of sample dispatches in flight with distinct parameter ranges. Synchronize at publication and completion boundaries, with bounded cancellation latency and recoverable CPU fallback.
   - [ ] Measure submissions, host wait time, throughput, and time to first image. Verify progress, partial batches, and explicit flush intervals across sample-lane counts.

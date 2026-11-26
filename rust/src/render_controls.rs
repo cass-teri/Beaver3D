@@ -192,7 +192,7 @@ impl BeaverApp {
             (
                 TILE_FLUSH_SAMPLES,
                 "Samples per tile flush",
-                "Samples between progressive image updates. At 1, use the renderer’s normal update cadence.",
+                "Samples between viewport image updates. Final-render previews update at most four times a second. At 1, use the renderer’s normal update cadence.",
                 settings.flush_samples,
                 MAX_SAMPLES,
             ),

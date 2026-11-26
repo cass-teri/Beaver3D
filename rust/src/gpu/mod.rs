@@ -6,7 +6,7 @@ use crate::{
     denoise::{self, Rect, RenderImages},
     document::*,
     pathtrace::{Film, FilmPixel, SceneGeometry, TraceScene, bvh::FlatNode, caustics},
-    render_job::{EXPORT_PREVIEW_INTERVAL, export_preview_region},
+    render_job::{PreviewCadence, export_preview_due, export_preview_region},
     viewport::{Camera, RenderOptions},
 };
 use bytemuck::{Pod, Zeroable};
@@ -1257,6 +1257,7 @@ impl GpuContext {
             }
         }
         let mut last_preview = None;
+        let mut cadence = PreviewCadence::default();
         let region = request.output_rect();
         let full_pixels = (region.width * region.height) as u64;
         for core in tiles {
@@ -1354,17 +1355,18 @@ impl GpuContext {
                     && request
                         .denoise
                         .update_between(previous_flush, sample, final_sample);
-                let publish_export_preview = request.full_render
-                    && flush
-                    && (custom_flush
-                        || last_preview
-                            .is_none_or(|last: Instant| last.elapsed() >= EXPORT_PREVIEW_INTERVAL));
+                let publish_export_preview =
+                    request.full_render && flush && export_preview_due(last_preview);
                 let reached_milestone = (previous_sample + 1).next_power_of_two() <= sample;
                 let update_viewport = !request.full_render
                     && (final_sample
                         || flush
-                            && (custom_flush || style_halo == 0 || reached_milestone || filter));
+                            && (custom_flush
+                                || (style_halo == 0 && cadence.due())
+                                || reached_milestone
+                                || filter));
                 if update_viewport || final_sample || publish_export_preview {
+                    let started = Instant::now();
                     let pixels = self.read_tile(
                         &accumulation,
                         &readback,
@@ -1485,6 +1487,7 @@ impl GpuContext {
                     output.work += batch_work;
                     let samples = (output.work / full_pixels) as u32;
                     (output.progress)(samples, update);
+                    cadence.published(started);
                 } else {
                     let mut output = output.lock().unwrap();
                     output.work += batch_work;
