@@ -150,13 +150,112 @@ enum Export {
     Upscale,
     Multilayer(PathBuf),
     Deep(PathBuf, crate::pathtrace::deep::Settings),
+    Sequence(Sequence),
+}
+
+pub(crate) struct Sequence {
+    pub animation: usize,
+    pub take: usize,
+    /// Other unmuted timeline tracks `(animation, take)`, evaluated at the same
+    /// moment as each primary frame and held at their take's ends.
+    pub others: Vec<(usize, usize)>,
+    pub start: i64,
+    pub end: i64,
+    pub step: u32,
+    pub exr: bool,
+    pub directory: PathBuf,
+}
+
+impl Sequence {
+    fn frame_count(&self) -> Result<u32, String> {
+        let span = self
+            .end
+            .checked_sub(self.start)
+            .filter(|span| *span >= 0)
+            .ok_or("Use an ascending animation frame range")?;
+        if self.step == 0 {
+            return Err("Animation frame step must be positive".into());
+        }
+        let count = (span as u64) / u64::from(self.step) + 1;
+        u32::try_from(count)
+            .ok()
+            .filter(|count| *count <= 1_000_000)
+            .ok_or("An animation sequence can contain at most 1,000,000 frames".into())
+    }
+    fn path(&self, frame: i64) -> PathBuf {
+        self.directory.join(format!(
+            "frame_{frame:06}.{}",
+            if self.exr { "exr" } else { "png" }
+        ))
+    }
 }
 
 pub struct RenderJob {
     state: Arc<State>,
     pub target: u32,
+    pub(crate) sequence_directory: Option<PathBuf>,
 }
 impl RenderJob {
+    pub(crate) fn start_sequence(
+        mut request: Request,
+        context: Context,
+        sequence: Sequence,
+    ) -> Result<Self, String> {
+        let count = sequence.frame_count()?;
+        let target = request
+            .samples
+            .checked_mul(count)
+            .ok_or("Animation sample count is too large")?;
+        let clip = request
+            .document
+            .animations
+            .get(sequence.animation)
+            .ok_or("Missing FBX animation")?;
+        let (start, end) = clip.range(sequence.take)?;
+        if (sequence.start as f64) < start || (sequence.end as f64) > end {
+            return Err("Animation range is outside the selected take".into());
+        }
+        for &(animation, take) in &sequence.others {
+            if animation == sequence.animation {
+                return Err("An animation track is listed twice".into());
+            }
+            request
+                .document
+                .animations
+                .get(animation)
+                .ok_or("Missing FBX animation")?
+                .range(take)?;
+        }
+        if sequence.exr && request.info.is_some() {
+            return Err("Info sequences use PNG output".into());
+        }
+        if !sequence.directory.is_dir() {
+            return Err("Choose an existing animation output folder".into());
+        }
+        if sequence.directory.join("sequence.json").exists() {
+            return Err("This folder already contains an animation sequence".into());
+        }
+        // Check every destination before rendering anything. Never overwrite a
+        // previous sequence, including partial output from a cancelled render.
+        for index in 0..count {
+            let frame = sequence.start + i64::from(index) * i64::from(sequence.step);
+            if sequence.path(frame).exists() {
+                return Err("Animation output already exists; choose a new folder".into());
+            }
+        }
+        request.full_render = true;
+        request.document.framing_bounds = Some(request.document.bounds());
+        request.options.painted_cinema.retain_linear |= sequence.exr;
+        // Captured shutter geometry belongs to the old still frame.
+        request.options.camera_optics.geometry = None;
+        request.options.camera_optics.shutter = None;
+        let directory = sequence.directory.clone();
+        let mut job = Self::start_worker(request, Some(context), Some(Export::Sequence(sequence)));
+        job.target = target;
+        job.sequence_directory = Some(directory);
+        Ok(job)
+    }
+
     pub fn start(request: Request, context: Option<Context>) -> Self {
         Self::start_worker(request, context, None)
     }
@@ -223,6 +322,7 @@ impl RenderJob {
         });
         let job = Self {
             state: state.clone(),
+            sequence_directory: None,
             target: if matches!(export, Some(Export::Multilayer(_))) {
                 request.samples * (crate::shader_presets::PaintedCinema::LAST_PASS + 1)
             } else {
@@ -240,6 +340,9 @@ impl RenderJob {
                         }
                         Some(Export::Deep(path, settings)) => {
                             run_deep(request, &state, context.as_ref(), &path, settings)
+                        }
+                        Some(Export::Sequence(sequence)) => {
+                            run_sequence(request, &state, context.as_ref(), &sequence)
                         }
                         None => run(request, &state, context.as_ref()),
                     }));
@@ -288,6 +391,116 @@ impl RenderJob {
     pub fn outcome(&self) -> Option<Outcome> {
         self.state.outcome.lock().unwrap().clone()
     }
+}
+
+fn run_sequence(
+    mut request: Request,
+    state: &State,
+    context: Option<&Context>,
+    sequence: &Sequence,
+) -> Outcome {
+    let count = match sequence.frame_count() {
+        Ok(count) => count,
+        Err(error) => return Outcome::Failed(error),
+    };
+    if state.cancel.load(Ordering::Relaxed) {
+        return Outcome::Cancelled;
+    }
+    let clip = &request.document.animations[sequence.animation];
+    let manifest = serde_json::json!({
+        "version": 1, "source": clip.name, "take": clip.takes[sequence.take].name,
+        "sourceFramesPerSecond": clip.fps, "outputFramesPerSecond": clip.fps / f64::from(sequence.step),
+        "firstFrame": sequence.start, "lastFrame": sequence.start + i64::from(count - 1) * i64::from(sequence.step),
+        "step": sequence.step, "plannedFrames": count, "imageSize": request.output_rect().size(),
+        "format": if sequence.exr { "linear OpenEXR" } else { "display PNG" },
+        "tracks": std::iter::once((sequence.animation, sequence.take))
+            .chain(sequence.others.iter().copied())
+            .map(|(animation, take)| {
+                let clip = &request.document.animations[animation];
+                serde_json::json!({ "source": clip.name, "take": clip.takes[take].name })
+            })
+            .collect::<Vec<_>>(),
+    });
+    let write_manifest = (|| -> Result<(), String> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(sequence.directory.join("sequence.json"))
+            .map_err(|e| e.to_string())?;
+        file.write_all(&serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())
+    })();
+    if let Err(error) = write_manifest {
+        return Outcome::Failed(format!("Could not save animation metadata: {error}"));
+    }
+    for index in 0..count {
+        if state.cancel.load(Ordering::Relaxed) {
+            return Outcome::Cancelled;
+        }
+        let frame = sequence.start + i64::from(index) * i64::from(sequence.step);
+        if let Err(error) =
+            request
+                .document
+                .evaluate_fbx_frame(sequence.animation, sequence.take, frame as f64)
+        {
+            return Outcome::Failed(format!("Frame {frame}: {error}"));
+        }
+        let seconds = frame as f64 / request.document.animations[sequence.animation].fps;
+        for &(animation, take) in &sequence.others {
+            let clip = &request.document.animations[animation];
+            let local = clip
+                .range(take)
+                .map(|(start, end)| (seconds * clip.fps).clamp(start, end));
+            if let Err(error) =
+                local.and_then(|local| request.document.evaluate_fbx_frame(animation, take, local))
+            {
+                return Outcome::Failed(format!("Frame {frame}: {error}"));
+            }
+        }
+        state.final_image.lock().unwrap().take();
+        state.final_alpha.lock().unwrap().take();
+        state.final_linear.lock().unwrap().take();
+        state.samples.store(0, Ordering::Relaxed);
+        state
+            .completed_samples
+            .store(index * request.samples, Ordering::Relaxed);
+        let result = run(request.clone(), state, context);
+        if result != Outcome::Complete {
+            return result;
+        }
+        if state.cancel.load(Ordering::Relaxed) {
+            return Outcome::Cancelled;
+        }
+        let path = sequence.path(frame);
+        let result = if sequence.exr {
+            let linear = state.final_linear.lock().unwrap();
+            linear
+                .as_ref()
+                .ok_or_else(|| "Render did not produce linear pixels".to_owned())
+                .and_then(|image| image.save(&path))
+        } else {
+            let image = state.final_image.lock().unwrap();
+            let alpha = state.final_alpha.lock().unwrap();
+            image
+                .as_ref()
+                .ok_or_else(|| "Render did not produce an image".to_owned())
+                .and_then(|image| write_png_with_alpha(&path, image, alpha.as_deref()))
+        };
+        if let Err(error) = result {
+            return Outcome::Failed(format!("Could not save frame {frame}: {error}"));
+        }
+        if let Some(context) = context {
+            context.request_repaint();
+        }
+    }
+    state.samples.store(0, Ordering::Relaxed);
+    state
+        .completed_samples
+        .store(count * request.samples, Ordering::Relaxed);
+    *state.backend.lock().unwrap() =
+        format!("Saved {count} frames to {}", sequence.directory.display());
+    Outcome::Complete
 }
 impl Drop for RenderJob {
     fn drop(&mut self) {
@@ -742,11 +955,7 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
     .then(|| vec![0; request.size[0] * request.size[1]]);
     let mut linear = if request.full_render
         && request.info.is_none()
-        && request.direct_lighting.is_none()
-        && request
-            .options
-            .paint_layers()
-            .is_some_and(|paint| paint.retain_linear)
+        && request.options.painted_cinema.retain_linear
     {
         match LinearImage::new(request.size) {
             Ok(image) => Some(image),
@@ -952,7 +1161,13 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
                 .denoise
                 .update_between(previous_flush, film.samples, final_pass);
             previous_flush = film.samples;
-            if filter || !styled || custom_flush || film.samples.is_power_of_two() || final_pass {
+            if filter
+                || (!styled && cadence.due())
+                || custom_flush
+                || film.samples.is_power_of_two()
+                || final_pass
+            {
+                let started = Instant::now();
                 if (filter || styled) && guides.is_none() {
                     guides = scene.guide_tile(
                         &request.camera,
@@ -1276,6 +1491,98 @@ pub(crate) fn write_png_with_alpha(
 pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
+    #[test]
+    fn fbx_sequences_save_distinct_frames_in_png_and_linear_exr() {
+        for exr in [false, true] {
+            let mut request = request();
+            request.document = crate::fbx::tests::animated_document();
+            request.assets = SceneAssets::new(&request.document);
+            request.size = [12, 12];
+            request.samples = 1;
+            request.document.framing_bounds = Some(([1., 0.5, 0.], 5.));
+            let temp = tempfile::tempdir().unwrap();
+            let sequence = Sequence {
+                animation: 0,
+                take: 0,
+                others: Vec::new(),
+                start: 0,
+                end: 24,
+                step: 24,
+                exr,
+                directory: temp.path().into(),
+            };
+            let paths = [sequence.path(0), sequence.path(24)];
+            let job = RenderJob::start_sequence(request, Context::default(), sequence).unwrap();
+            wait(&job);
+            assert_eq!(job.outcome(), Some(Outcome::Complete));
+            assert_eq!(job.samples(), job.target);
+            let a = crate::assets::decode_image(&std::fs::read(&paths[0]).unwrap()).unwrap();
+            let b = crate::assets::decode_image(&std::fs::read(&paths[1]).unwrap()).unwrap();
+            assert_eq!((a.width(), a.height()), (12, 12));
+            assert_ne!(
+                a.to_rgba32f(),
+                b.to_rgba32f(),
+                "each frame must evaluate its own geometry"
+            );
+            if exr {
+                assert!(matches!(a, image::DynamicImage::ImageRgba32F(_)));
+            }
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(temp.path().join("sequence.json")).unwrap())
+                    .unwrap();
+            assert_eq!(manifest["sourceFramesPerSecond"], 24.);
+            assert_eq!(manifest["outputFramesPerSecond"], 1.);
+            assert_eq!(manifest["plannedFrames"], 2);
+        }
+    }
+
+    #[test]
+    fn fbx_sequences_validate_ranges_protect_outputs_and_cancel() {
+        let mut request = request();
+        request.document = crate::fbx::tests::animated_document();
+        request.assets = SceneAssets::new(&request.document);
+        let temp = tempfile::tempdir().unwrap();
+        let sequence = |start, end, step| Sequence {
+            animation: 0,
+            take: 0,
+            others: Vec::new(),
+            start,
+            end,
+            step,
+            exr: false,
+            directory: temp.path().into(),
+        };
+        for bad in [
+            sequence(0, 24, 0),
+            sequence(24, 0, 1),
+            sequence(0, 25, 1),
+            sequence(-1, 24, 1),
+        ] {
+            assert!(RenderJob::start_sequence(request.clone(), Context::default(), bad).is_err());
+        }
+        let path = sequence(0, 24, 1).path(12);
+        std::fs::write(&path, b"previous frame").unwrap();
+        assert!(
+            RenderJob::start_sequence(request.clone(), Context::default(), sequence(0, 24, 1))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous frame");
+        // Remove only this test's known file; all output lives in the tempdir.
+        std::fs::remove_file(path).unwrap();
+        request.samples = 65_536;
+        let job =
+            RenderJob::start_sequence(request, Context::default(), sequence(0, 24, 1)).unwrap();
+        job.cancel();
+        wait(&job);
+        assert_eq!(job.outcome(), Some(Outcome::Cancelled));
+        assert!(
+            std::fs::read_dir(temp.path()).unwrap().all(|p| p
+                .unwrap()
+                .path()
+                .extension()
+                .is_none_or(|e| e == "json"))
+        );
+    }
     #[test]
     fn sampling_keeps_static_usd_frames_and_cpu_chunks_reproducible() {
         let render = |time, static_noise, chunk_edge| {

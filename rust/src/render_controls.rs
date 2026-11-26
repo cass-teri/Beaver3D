@@ -1185,6 +1185,12 @@ impl BeaverApp {
                         Some(Outcome::Failed(error)) => format!("Render failed: {error}"),
                         _ => "Render stopped without a result.".into(),
                     };
+                    if let Some(directory) = &job.sequence_directory {
+                        self.status.push_str(&format!(
+                            " Completed frames remain in {}",
+                            directory.display()
+                        ));
+                    }
                 }
             }
         } else if let Some(image) = job.take_image() {
