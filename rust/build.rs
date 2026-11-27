@@ -489,7 +489,12 @@ fn build_openpbr() -> io::Result<()> {
     // Compile each entry point with only its reachable functions. Otherwise GPU
     // drivers also compile unused legacy lobes, volume helpers and the other
     // integrator, causing excessive pipeline compilation time and memory use.
-    for (entry, file) in [("main", "trace.wgsl"), ("trace_photons", "photons.wgsl")] {
+    for (entry, file) in [
+        ("main", "trace.wgsl"),
+        ("trace_photons", "photons.wgsl"),
+        ("resolve_film", "resolve.wgsl"),
+        ("converge_groups", "adaptive.wgsl"),
+    ] {
         let mut module = naga::front::wgsl::parse_str(&shader)
             .map_err(|e| io::Error::other(e.emit_to_string(&shader)))?;
         module.entry_points.retain(|e| e.name == entry);

@@ -293,7 +293,7 @@ impl RenderJob {
                 "Dielectric priorities (CPU)".into()
             } else if crate::pathtrace::uses_light_masks(&request.document) {
                 "Light linking (CPU)".into()
-            } else if request.adaptive.is_some() {
+            } else if request.adaptive.is_some() && request.gpu.is_none() {
                 "Adaptive sampling (CPU)".into()
             } else if request.options.camera_optics.requires_cpu() {
                 "Camera optics (CPU)".into()
@@ -998,7 +998,6 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
     }
     if distributed.is_none()
         && let Some(gpu) = &request.gpu
-        && adaptive.is_none()
         && !request.options.camera_optics.requires_cpu()
         && request.options.render_layer.is_none()
         && !request

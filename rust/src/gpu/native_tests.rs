@@ -31,8 +31,24 @@ fn native_openpbr_pipelines_compile_without_rendering() {
     context
         .photon_pipeline(&layout)
         .expect("OpenPBR photon pipeline");
+    context
+        .film_pipeline(
+            RESOLVE_SHADER,
+            "resolve_film",
+            &layout,
+            &context.resolve_pipeline,
+        )
+        .expect("GPU film resolve pipeline");
+    context
+        .film_pipeline(
+            ADAPTIVE_SHADER,
+            "converge_groups",
+            &layout,
+            &context.adaptive_pipeline,
+        )
+        .expect("GPU adaptive convergence pipeline");
     println!(
-        "Both OpenPBR pipelines compiled in {:.2}s; no dispatches",
+        "OpenPBR and film pipelines compiled in {:.2}s; no dispatches",
         start.elapsed().as_secs_f64()
     );
 }
@@ -222,12 +238,123 @@ fn native_sampling_lanes_preserve_total_and_flush_partial_batches() {
         })
         .unwrap()
         .unwrap();
+    // Explicit flushes still govern when the tile is read; full-image copies
+    // can be coalesced across tiles/devices. Completion always publishes.
     assert_eq!(progress, [(3, false), (4, true), (6, true)]);
     for (serial, parallel) in reference.pixels.iter().zip(&parallel.pixels) {
         for (a, b) in serial.to_array().into_iter().zip(parallel.to_array()) {
             assert!(a.abs_diff(b) <= 1, "{serial:?} differs from {parallel:?}");
         }
     }
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_cancelled_batches_are_settled_one_at_a_time_by_the_next_render() {
+    let context = device(wgpu::Limits::default());
+    let mut req = request(Document::sphere());
+    req.samples = 12;
+    // No reads until the final sample, so batches stay queued.
+    req.sampling.flush_samples = 64;
+    let reference = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    assert!(context.queued.lock().unwrap().is_empty());
+
+    let cancel = AtomicBool::new(false);
+    let cancelled = context
+        .render(&req, &cancel, |sample, _| {
+            if sample >= 3 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+    assert!(cancelled.is_none());
+    let left = context.queued.lock().unwrap().len();
+    assert!((1..IN_FLIGHT).contains(&left), "{left} batches left queued");
+
+    let next = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    assert!(context.queued.lock().unwrap().is_empty());
+    assert_eq!(next.pixels, reference.pixels);
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_adaptive_gpu_keeps_counts_across_lanes_flushes_and_unaligned_regions() {
+    let context = device(wgpu::Limits::default());
+    let mut doc = Document::obj(
+        "v -100 -100 0\nv 100 -100 0\nv 0 100 0\nf 1 2 3",
+        "Constant emitter".into(),
+    )
+    .unwrap();
+    doc.materials[0]["inputs"]["emission_color"] = serde_json::json!({"value":[0.7,0.3,0.1]});
+    doc.materials[0]["inputs"]["emission_luminance"] = serde_json::json!({"value":[1.,1.,1.]});
+    let mut req = request(doc);
+    req.size = [35, 29];
+    req.camera.distance = 0.1;
+    req.options.ortho = true;
+    req.full_render = true;
+    req.samples = 37;
+    req.sampling.parallel_samples = 4;
+    req.sampling.flush_samples = 7;
+    req.adaptive = Some(crate::pathtrace::adaptive::Settings {
+        minimum: 5,
+        group: 3,
+        threshold: 0.0001,
+        exposure: -2.,
+    });
+    let render = |req: &Request, edge| {
+        let pixels = req.size.iter().product();
+        let mut alpha = vec![0; pixels];
+        let mut linear = vec![[0.; 4]; pixels];
+        let image = context
+            .render_tiled(
+                req,
+                &AtomicBool::new(false),
+                edge,
+                Some(&mut alpha),
+                Some(&mut linear),
+                |_, _| {},
+            )
+            .unwrap()
+            .unwrap();
+        (image, alpha, linear)
+    };
+    let whole = render(&req, 35);
+    assert!(whole.1.iter().all(|&a| a == 255));
+    assert!(whole.2.iter().all(|p| p[0] > 0. && p[3] == 1.));
+    let region = Rect {
+        x: 7,
+        y: 5,
+        width: 23,
+        height: 19,
+    };
+    req.region = Some(region);
+    let tiled = render(&req, 8);
+    assert_eq!(region.crop_image(tiled.0), region.crop_image(whole.0));
+    assert_eq!(
+        region.crop(req.size, tiled.1),
+        region.crop(req.size, whole.1)
+    );
+    assert_eq!(
+        region.crop(req.size, tiled.2),
+        region.crop(req.size, whole.2)
+    );
+
+    // The public job path must keep adaptive requests on a compatible GPU.
+    req.gpu = Some(crate::render_job::RenderGpu::Context(Arc::new(context)));
+    let job = RenderJob::start(req, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !job.finished() {
+        assert!(Instant::now() < deadline, "Adaptive GPU job timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.outcome(), Some(Outcome::Complete));
+    assert!(job.backend().starts_with("GPU /"), "{}", job.backend());
 }
 
 #[test]

@@ -231,6 +231,13 @@ navigation on the untextured torus at 800×600. The GPU and feature-specific
 opportunities below come from code inspection. Measure them before estimating
 speedups, and compare fixed-seed output for work that preserves the estimator.
 
+GPU throughput implementation pass: compact textures, bounded queued batches,
+device film reduction/coalesced previews, and device adaptive sampling are
+implemented. The Windows release build and 10 focused unit checks pass, including
+build-time Naga validation of trace, photon, resolve, and convergence shaders.
+No app launch, native dispatch, or timing comparisons were run; those validation
+deliverables remain unchecked below. See [GPU validation notes](rust/benchmarks/gpu-performance.md).
+
 ### Measurement and viewport responsiveness
 
 - [ ] Add repeatable end-to-end renderer benchmarks. The [current harness](rust/src/benchmark.rs#L110) times five raster views, CPU scene preparation, and one CPU sample.
@@ -263,10 +270,11 @@ speedups, and compare fixed-seed output for work that preserves the estimator.
   - [ ] Sample many emitters with a light tree using orientation bounds, or resampled candidates.
   - [ ] Compare error against a 16,384-sample reference at equal render time.
 - [ ] Keep the GPU queued between resident-scene batches. [Scene upload](rust/src/gpu/mod.rs#L1100) waits after every image, and [tracing](rust/src/gpu/mod.rs#L1176) submits and waits for every sample batch, even between image updates.
-  - [ ] Batch uploads and allow a bounded number of sample dispatches in flight with distinct parameter ranges. Synchronize at publication and completion boundaries, with bounded cancellation latency and recoverable CPU fallback.
+  - [x] Batch uploads and allow up to four resident sample dispatches in flight with distinct, aligned uniform ranges. Recycle slots only after completion; synchronize for publication, queue capacity, completion, and paging replay. Preserve cancellation checks and recoverable CPU fallback.
   - [ ] Measure submissions, host wait time, throughput, and time to first image. Verify progress, partial batches, and explicit flush intervals across sample-lane counts.
 - [ ] Resolve progressive GPU images before readback. [The CPU reads every sample lane and sums them](rust/src/gpu/mod.rs#L1405), then the [publisher clones full preview images per tile](rust/src/gpu/mod.rs#L1367).
-  - [ ] Reduce lanes on the device into one film plane with coverage and required moments. Overlap staged readback with subsequent work where possible, and publish dirty tiles or coalesced updates for the viewport.
+  - [x] Reduce lanes on the device into one film plane with coverage, required moments, and adaptive sample counts. Read back only that plane at publication boundaries and coalesce full-image publications across tiles/devices.
+  - [ ] Evaluate overlapping staged readback with later tracing if publication-boundary synchronization remains a bottleneck.
   - [ ] Measure readback bytes and preview copy time for one lane and multiple lanes. Compare raw and denoised previews, linear export, alpha, and final partial batches within floating-point tolerance.
 - [ ] Use early-exit traversal for binary visibility rays. [CPU visibility](rust/src/pathtrace/mod.rs#L772) and [WGSL visibility](rust/src/gpu/trace.wgsl#L305) ask for a closest hit even when they only need to know if anything blocks the ray.
   - [ ] Start with deterministic opacity for studio, environment, and ground visibility. Preserve target-triangle checks for mesh-light samples and the random stream for stochastic alpha shadows.
@@ -283,7 +291,7 @@ speedups, and compare fixed-seed output for work that preserves the estimator.
   - [ ] Compare a persistent worker pool with smaller dynamically assigned chunks, and skip work chunks that contain only converged groups. Reuse workers for guide and reconstruction passes where measurements show thread setup overhead.
   - [ ] Measure per-pass overhead on small previews and worker imbalance on frames with mixed glass, geometry, and background. Keep per-pixel sampling deterministic and cancellation responsive.
 - [ ] Add device-side adaptive sampling for GPU-compatible scenes. [Adaptive requests currently bypass GPU tracing](rust/src/render_job.rs#L752), and [CPU convergence](rust/src/pathtrace/adaptive.rs#L54) tracks luminance and coverage across pixel groups.
-  - [ ] Test group convergence on the device and skip stopped groups without per-sample host readback. Preserve minimum samples, exposure and coverage thresholds, full-frame group alignment, and per-pixel sample counts for normalization and denoising.
+  - [x] Evaluate group convergence on the device and skip stopped groups without per-sample host readback. Preserve minimum samples, exposure and coverage thresholds, full-frame group alignment, and per-pixel sample counts for normalization and denoising. Merge per-lane Welford statistics at the CPU convergence schedule and retain adaptive requests on compatible GPUs, including paging replay.
   - [ ] Measure time to matched image error against fixed-sample GPU and adaptive CPU renders. Check transparent silhouettes, dark pixels, region edges, and noisy transmissive detail.
 
 ### Large scenes, reconstruction, and export

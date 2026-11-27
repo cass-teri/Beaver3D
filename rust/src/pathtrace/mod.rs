@@ -2752,6 +2752,22 @@ impl Film {
         film
     }
 
+    /// The GPU resolver carries each pixel's count in the unused fourth moment.
+    /// Use it for beauty, alpha, linear output and every denoising variance.
+    pub(crate) fn import_gpu_sample_counts(&mut self) {
+        self.adaptive = self
+            .pixels
+            .iter_mut()
+            .map(|pixel| {
+                let stopped_at = (pixel.base_moments[3].abs() as u32).max(1);
+                pixel.base_moments[3] = 0.;
+                let mut stats = adaptive::Pixel::default();
+                stats.stopped_at = stopped_at;
+                stats
+            })
+            .collect();
+    }
+
     pub(crate) fn tile(&self, rect: crate::denoise::Rect) -> Self {
         let mut pixels = Vec::with_capacity(rect.width * rect.height);
         let mut adaptive = Vec::new();
@@ -3742,6 +3758,47 @@ mod tests {
         let tile = film.tile(crate::denoise::Rect::full(film.size));
         assert_eq!(tile.image(&options), image);
         assert_eq!(tile.alpha(0), 127);
+    }
+
+    #[test]
+    fn gpu_resolved_counts_normalize_beauty_coverage_and_denoising_moments() {
+        let mut film = Film::from_tile(
+            [100, 80],
+            crate::denoise::Rect {
+                x: 7,
+                y: 5,
+                width: 2,
+                height: 1,
+            },
+            64,
+            vec![
+                FilmPixel {
+                    beauty: [1., 2., 3., 2.],
+                    base_moments: [8., 12., 16., -4.],
+                    ..Default::default()
+                },
+                FilmPixel {
+                    beauty: [2., 4., 6., 4.],
+                    base_moments: [16., 24., 32., 8.],
+                    ..Default::default()
+                },
+            ],
+        );
+        film.import_gpu_sample_counts();
+        assert_eq!([film.sample_count(0), film.sample_count(1)], [4., 8.]);
+        assert_eq!([film.alpha(0), film.alpha(1)], [127, 127]);
+        let options = options();
+        assert_eq!(
+            film.linear_pixel(0, &options),
+            film.linear_pixel(1, &options)
+        );
+        assert_eq!(film.pixels[0].base_moments, [8., 12., 16., 0.]);
+        assert_eq!(film.pixels[1].base_moments, [16., 24., 32., 0.]);
+        assert_eq!(
+            film.tile(crate::denoise::Rect::full(film.size))
+                .sample_count(0),
+            4.
+        );
     }
 
     #[test]

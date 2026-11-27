@@ -6,6 +6,7 @@ struct Parameters {
     environment:vec4f, environment_size:vec4u, atmosphere:vec2f, shader_style:u32, toon_shadow_ambient:f32, shader_ramp:vec4f, paint_shadows:vec4f, paint_highlights:vec4f, paint_weights:array<vec4f,2>, optics:vec4f, environment_axes:array<vec4f,3>,
     photon_state:vec4u, photon_settings:vec4f, photon_guide:vec4f,
     lobe_depth:vec4u, transport:vec4f, reconstruction:vec4f, volume:vec4f, sampling:vec4u,
+    dispatch:vec4u, adaptive:vec4f,
 }
 struct Triangle {p0:vec4f,p1:vec4f,p2:vec4f,n0:vec4f,n1:vec4f,n2:vec4f,uv0:vec4f,uv1:vec4f,uv2:vec4f}
 // Internal nodes store the first node after their subtree. Leaves store a triangle range.
@@ -1464,8 +1465,20 @@ fn ground_shadow(ray: Ray, rng: ptr<function, u32>) -> f32 {
 fn main(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=params.tile.x||id.y>=params.tile.y{return;}
     let destination=params.photon_state.y*2u+(id.z*params.tile.y+id.y)*params.tile.x+id.x;
-    let fault_index=destination+params.tile.x*params.tile.y;
-    if params.sampling.z!=0u && params.sampling.w!=0u && film[fault_index].beauty.x==0.0 { return; }
+    let tile_pixels=params.tile.x*params.tile.y;
+    let local_index=id.y*params.tile.x+id.x;
+    let stats_index=params.dispatch.z+id.z*tile_pixels+local_index;
+    let fault_index=params.dispatch.w-tile_pixels+local_index;
+    if params.adaptive.z>0.0 {
+        if film[params.dispatch.z+local_index].base_moments.w!=0.0 {return;}
+    }
+    // Nested conditions avoid reading another live sample lane on resident
+    // renders: Naga evaluates every operand of && even when paging is disabled.
+    if params.sampling.z!=0u {
+        if params.sampling.w!=0u {
+            if film[fault_index].beauty.x==0.0 {return;}
+        }
+    }
     let pixel=params.resolution.zw+id.xy;let index=pixel.y*params.resolution.x+pixel.x;
     let sample = params.tile.z + id.z;
     let sample_seed = (sample * 277803737u) ^ (params.sampling.x * 747796405u);
@@ -1517,6 +1530,16 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
         let signal=vec3f(dot(base,vec3f(0.2126,0.7152,0.0722)),base.r-base.g,base.b-base.g);
         value.base_moments=vec4f(signal*signal,0.0);
     }
+    if params.adaptive.z>0.0 {
+        let rgba=select(vec4f(0.0),value.beauty,abs(value.beauty)<=vec4f(3.402823466e38));
+        let signal=vec2f(dot(rgba.rgb,vec3f(0.2126,0.7152,0.0722)),rgba.a);
+        let stats=film[stats_index];
+        let count=stats.transmission.x+1.0;
+        let delta=signal-stats.beauty.xy;
+        let mean=stats.beauty.xy+delta/count;
+        film[stats_index].beauty=vec4f(mean,stats.beauty.zw+delta*(signal-mean));
+        film[stats_index].transmission.x=count;
+    }
     if params.tile.z==0u {
         film[destination]=value;
     }else{
@@ -1524,4 +1547,71 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
         film[destination].transmission+=value.transmission;
         if params.scene.x!=0u {film[destination].base_moments+=value.base_moments;}
     }
+}
+
+// One invocation owns a full-frame-aligned group. Separate dispatches provide
+// the global ordering between tracing, convergence and the next sample batch.
+@compute @workgroup_size(8,8)
+fn converge_groups(@builtin(global_invocation_id) id:vec3u) {
+    let group=u32(params.adaptive.z);
+    let origin=id.xy*group;
+    if origin.x>=params.tile.x || origin.y>=params.tile.y {return;}
+    let tile_pixels=params.tile.x*params.tile.y;
+    let first=params.dispatch.z+origin.y*params.tile.x+origin.x;
+    if film[first].base_moments.w!=0.0 {return;}
+    let samples=params.tile.z+params.dispatch.y;
+    let gain=exp2(clamp(params.adaptive.w,-16.0,16.0));
+    let end=min(origin+vec2u(group),params.tile.xy);
+    for(var y=origin.y;y<end.y;y++) {
+        for(var x=origin.x;x<end.x;x++) {
+            let index=params.dispatch.z+y*params.tile.x+x;
+            var count=0.0;
+            var mean=vec2f(0.0);
+            var deviation=vec2f(0.0);
+            for(var lane=0u;lane<params.dispatch.x;lane++) {
+                let stats=film[index+lane*tile_pixels];
+                let n=stats.transmission.x;
+                if n==0.0 {continue;}
+                let total=count+n;
+                let delta=stats.beauty.xy-mean;
+                deviation+=stats.beauty.zw+delta*delta*(count*n/total);
+                mean+=delta*(n/total);
+                count=total;
+            }
+            if count<params.adaptive.y {return;}
+            if params.adaptive.w!=0.0 && mean.x*gain<0.01 && count<params.adaptive.y*2.0 {return;}
+            let error=sqrt(max(deviation,vec2f(0.0))/(count*(count-1.0)));
+            let relative=error.x/max(abs(mean.x),0.01/gain);
+            // NaNs must not stop sampling.
+            if !(relative<=params.adaptive.x && error.y<=params.adaptive.x) {return;}
+        }
+    }
+    for(var y=origin.y;y<end.y;y++) {
+        for(var x=origin.x;x<end.x;x++) {
+            film[params.dispatch.z+y*params.tile.x+x].base_moments.w=f32(samples);
+        }
+    }
+}
+
+@compute @workgroup_size(8,8)
+fn resolve_film(@builtin(global_invocation_id) id:vec3u) {
+    if id.x>=params.tile.x || id.y>=params.tile.y {return;}
+    let tile_pixels=params.tile.x*params.tile.y;
+    let index=id.y*params.tile.x+id.x;
+    var total=FilmPixel();
+    var count=0.0;
+    for(var lane=0u;lane<params.dispatch.x;lane++) {
+        let value=film[params.photon_state.y*2u+lane*tile_pixels+index];
+        total.beauty+=select(vec4f(0.0),value.beauty,abs(value.beauty)<=vec4f(3.402823466e38));
+        total.transmission+=select(vec4f(0.0),value.transmission,abs(value.transmission)<=vec4f(3.402823466e38));
+        total.base_moments+=select(vec4f(0.0),value.base_moments,abs(value.base_moments)<=vec4f(3.402823466e38));
+        if params.adaptive.z>0.0 {count+=film[params.dispatch.z+lane*tile_pixels+index].transmission.x;}
+    }
+    if params.adaptive.z>0.0 {
+        // Carry actual sample counts in the padding lane; a negative sign tells
+        // the publisher that this pixel's group has permanently stopped.
+        let stopped=film[params.dispatch.z+index].base_moments.w!=0.0;
+        total.base_moments.w=select(count,-count,stopped);
+    }
+    film[params.dispatch.w+index]=total;
 }

@@ -13,7 +13,7 @@ use bytemuck::{Pod, Zeroable};
 use eframe::egui::{Color32, ColorImage};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,6 +26,11 @@ mod paging;
 mod textures;
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/trace.wgsl"));
 const PHOTON_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/photons.wgsl"));
+const RESOLVE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/resolve.wgsl"));
+const ADAPTIVE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/adaptive.wgsl"));
+const IN_FLIGHT: usize = 4;
+/// Longest wait for any single GPU submission before falling back to the CPU.
+const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
 const TILE: usize = 512;
 /// Resident texture budget, also capped by the device's storage binding limit.
 /// At 512 MiB the OpenPBR Playground's textures were resampled to about 43%
@@ -91,6 +96,8 @@ struct Parameters {
     filter: [f32; 4],
     volume: [f32; 4],
     sampling: [u32; 4], // frame seed, coherent ratio bits, texture page table offset, replay flag
+    dispatch: [u32; 4], // allocated lanes, active lanes, adaptive stats offset, resolved film offset
+    adaptive: [f32; 4], // noise threshold, minimum samples, group size (zero disables), exposure
 }
 // Two FilmPixel slots store one photon. The map precedes tile radiance
 // in the shared storage buffer, conserving a compute storage binding.
@@ -690,6 +697,7 @@ struct TileOutput<'a, P> {
     alpha: Option<&'a mut [u8]>,
     linear: Option<&'a mut [[f32; 4]]>,
     work: u64,
+    last_publication: Option<Instant>,
     progress: P,
 }
 
@@ -698,7 +706,13 @@ pub struct GpuContext {
     queue: wgpu::Queue,
     pipeline: Mutex<Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>>,
     photon_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
+    resolve_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
+    adaptive_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
     serial: Mutex<()>,
+    /// Sample batches submitted without waiting, oldest first. They live on the
+    /// context so work left queued by a cancelled or failed job is settled by the
+    /// next job one batch at a time, not inside a single longer wait.
+    queued: Mutex<VecDeque<wgpu::SubmissionIndex>>,
     pub name: String,
 }
 impl GpuContext {
@@ -708,7 +722,10 @@ impl GpuContext {
             queue,
             pipeline: Mutex::new(None),
             photon_pipeline: Mutex::new(None),
+            resolve_pipeline: Mutex::new(None),
+            adaptive_pipeline: Mutex::new(None),
             serial: Mutex::new(()),
+            queued: Mutex::new(VecDeque::new()),
             name: format!("GPU / {:?} / {}", info.backend, info.name),
         }
     }
@@ -821,14 +838,97 @@ impl GpuContext {
         Ok(pipeline)
     }
 
+    fn film_pipeline(
+        &self,
+        source: &'static str,
+        entry: &'static str,
+        layout: &wgpu::BindGroupLayout,
+        cache: &Mutex<Option<wgpu::ComputePipeline>>,
+    ) -> Result<wgpu::ComputePipeline, String> {
+        let mut cached = cache
+            .lock()
+            .map_err(|_| "GPU film pipeline cache is unavailable")?;
+        if let Some(pipeline) = cached.as_ref() {
+            return Ok(pipeline.clone());
+        }
+        let pipeline = self.check(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(entry),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+            let layout = self
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(entry),
+                    bind_group_layouts: &[layout],
+                    push_constant_ranges: &[],
+                });
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&layout),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        })?;
+        *cached = Some(pipeline.clone());
+        Ok(pipeline)
+    }
+
+    /// Waits for `index`, which must be the newest submission, after settling
+    /// every queued batch before it.
     fn wait(&self, index: wgpu::SubmissionIndex) -> Result<(), String> {
+        self.settle(0)?;
+        self.wait_for(index)
+    }
+
+    /// The limit detects a stalled device. It applies to one submission at a
+    /// time: a wait that also covered several queued sample batches could exceed
+    /// it while every batch was still progressing normally.
+    fn wait_for(&self, index: wgpu::SubmissionIndex) -> Result<(), String> {
+        let started = Instant::now();
         self.device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(index),
-                timeout: Some(Duration::from_secs(10)),
+                timeout: Some(GPU_WAIT_LIMIT),
             })
             .map(|_| ())
-            .map_err(|e| format!("GPU completion failed: {e}"))
+            .map_err(|e| {
+                format!(
+                    "GPU completion failed after {:.1} s: {e}",
+                    started.elapsed().as_secs_f64()
+                )
+            })
+    }
+
+    /// Records a sample batch that completes in the background.
+    fn enqueue(&self, index: wgpu::SubmissionIndex) -> Result<(), String> {
+        self.queued
+            .lock()
+            .map_err(|_| "GPU submission queue is unavailable")?
+            .push_back(index);
+        Ok(())
+    }
+
+    /// Waits for queued batches, oldest first, until at most `keep` remain.
+    fn settle(&self, keep: usize) -> Result<(), String> {
+        loop {
+            let oldest = {
+                let mut queued = self
+                    .queued
+                    .lock()
+                    .map_err(|_| "GPU submission queue is unavailable")?;
+                if queued.len() <= keep {
+                    return Ok(());
+                }
+                queued.pop_front().unwrap()
+            };
+            self.wait_for(oldest)?;
+        }
     }
     #[cfg(test)]
     pub fn render(
@@ -909,6 +1009,7 @@ impl GpuContext {
             alpha,
             linear,
             work: 0,
+            last_publication: None,
             progress,
         });
         let count = devices.len().min(tile_count);
@@ -1014,6 +1115,17 @@ impl GpuContext {
             return Ok(());
         };
         let (pipeline, layout) = self.pipeline()?;
+        let adaptive_pipeline = request
+            .adaptive
+            .map(|_| {
+                self.film_pipeline(
+                    ADAPTIVE_SHADER,
+                    "converge_groups",
+                    &layout,
+                    &self.adaptive_pipeline,
+                )
+            })
+            .transpose()?;
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -1033,15 +1145,20 @@ impl GpuContext {
             });
         let photon_capacity = photon_config.map_or(0, |(settings, _)| u64::from(settings.count))
             * std::mem::size_of::<GpuPhoton>() as u64;
-        let pixels = (request.size[0].min(tile_edge + 2 * halo)
-            * request.size[1].min(tile_edge + 2 * halo)
+        let adaptive_group = request.adaptive.map_or(1, |s| s.group.clamp(1, 4));
+        let lane_planes = if request.adaptive.is_some() { 2 } else { 1 };
+        let minimum_planes = lane_planes + u64::from(request.adaptive.is_some());
+        let expanded_edge = tile_edge + 2 * halo + 2 * (adaptive_group - 1);
+        let plane_bytes = (request.size[0].min(expanded_edge)
+            * request.size[1].min(expanded_edge)
             * std::mem::size_of::<FilmPixel>()) as u64;
-        if pixels + photon_capacity > binding_limit {
+        if plane_bytes * minimum_planes + photon_capacity > binding_limit {
             return Err("Tile and photon map exceed the GPU storage binding limit".into());
         }
         let flush_samples = request.sampling.flush_samples;
         let custom_flush = flush_samples > 1;
-        let mut budget_lanes = ((binding_limit - photon_capacity) / pixels)
+        let mut budget_lanes = (((binding_limit - photon_capacity) / plane_bytes - 1) / lane_planes)
+            .max(1)
             .min(u64::from(limits.max_compute_workgroups_per_dimension))
             as u32;
         let photon_readback =
@@ -1051,15 +1168,19 @@ impl GpuContext {
         } else {
             u64::from(gpu_budget_mib) * 1024 * 1024
         };
+        let uniform_stride = (size_of::<Parameters>() as u64)
+            .div_ceil(u64::from(limits.min_uniform_buffer_offset_alignment))
+            * u64::from(limits.min_uniform_buffer_offset_alignment);
         let auxiliary_bytes = scene.scene_storage_sizes()[1..]
             .iter()
             .map(|&bytes| bytes.max(16) as u64)
             .sum::<u64>()
-            + size_of::<Parameters>() as u64
+            + uniform_stride * IN_FLIGHT as u64
             + paging::TABLE_START
             + photon_capacity;
         let fixed_bytes = auxiliary_bytes + triangle_bytes.max(16) + scene.image_bytes;
-        let minimum = pixels + pixels.max(photon_readback);
+        let readback_bytes = plane_bytes.max(photon_readback);
+        let minimum = plane_bytes * minimum_planes + readback_bytes;
         let paged = triangle_bytes > binding_limit
             || scene.image_bytes > binding_limit
             || fixed_bytes + minimum > budget;
@@ -1068,37 +1189,61 @@ impl GpuContext {
             if photon_capacity > 0 {
                 return Err("GPU scene paging requires CPU fallback for photon caustics".into());
             }
-            // One film plane plus a same-sized page-fault plane, with shared readback.
-            if 2 * pixels > binding_limit || auxiliary_bytes + 3 * pixels >= budget {
+            // Accumulation, optional statistics, faults and resolve share one
+            // binding; only a single plane crosses the readback boundary.
+            let trace_bytes = plane_bytes * (minimum_planes + 1);
+            if trace_bytes > binding_limit
+                || auxiliary_bytes + trace_bytes + readback_bytes >= budget
+            {
                 return Err(format!(
                     "GPU trace buffers need {:.1} MiB on {} (budget: {gpu_budget_mib} MiB); tile leaves no room for paging",
                     (fixed_bytes + minimum) as f64 / 1048576.,
                     self.name
                 ));
             }
-            let cache_budget =
-                (budget - auxiliary_bytes - 3 * pixels).min(if gpu_budget_mib == 0 {
+            let cache_budget = (budget - auxiliary_bytes - trace_bytes - readback_bytes).min(
+                if gpu_budget_mib == 0 {
                     IMAGE_BUDGET
                 } else {
                     budget
-                });
+                },
+            );
             budget_lanes = 1;
             Some(paging::Pages::new(&scene, cache_budget, binding_limit)?)
         } else {
-            let available = budget - fixed_bytes;
-            let lane_bytes = (available / 2).min(available - photon_readback);
-            budget_lanes = budget_lanes.min((lane_bytes / pixels).min(u64::from(u32::MAX)) as u32);
+            let available = budget - fixed_bytes - readback_bytes;
+            budget_lanes = budget_lanes.min(
+                (((available / plane_bytes).saturating_sub(1) / lane_planes)
+                    .max(1)
+                    .min(u64::from(u32::MAX))) as u32,
+            );
             None
         };
         let mut lanes = request
             .sampling
             .parallel_samples
+            .max(1)
             .min(request.samples)
             .min(budget_lanes);
         if custom_flush {
             lanes = lanes.min(flush_samples);
         }
-        let pixels = pixels * u64::from(lanes);
+        if lanes == 0 {
+            return Err("GPU budget cannot fit a sample lane and resolved film".into());
+        }
+        let resolve_planes = u64::from(lanes > 1 || request.adaptive.is_some());
+        let film_planes = u64::from(lanes) * lane_planes + resolve_planes + u64::from(paged);
+        let film_bytes = plane_bytes * film_planes;
+        let resolve_pipeline = if resolve_planes != 0 {
+            Some(self.film_pipeline(
+                RESOLVE_SHADER,
+                "resolve_film",
+                &layout,
+                &self.resolve_pipeline,
+            )?)
+        } else {
+            None
+        };
         let frame_seed = request.sampling.frame_seed(&request.document);
         let resources = self.check(|| {
             let triangles = if let Some(pages) = &pages {
@@ -1152,13 +1297,13 @@ impl GpuContext {
             );
             let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Camera and render state"),
-                size: std::mem::size_of::<Parameters>() as u64,
+                size: uniform_stride * IN_FLIGHT as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let accumulation = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Tile radiance"),
-                size: pixels + photon_capacity + if paged { pixels } else { 0 },
+                size: film_bytes + photon_capacity,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
@@ -1166,7 +1311,7 @@ impl GpuContext {
             });
             let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Tile readback"),
-                size: pixels.max(photon_readback),
+                size: readback_bytes,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -1184,7 +1329,11 @@ impl GpuContext {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: uniform.as_entire_binding(),
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &uniform,
+                            offset: 0,
+                            size: std::num::NonZeroU64::new(size_of::<Parameters>() as u64),
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -1232,29 +1381,33 @@ impl GpuContext {
         })?;
         let (uniform, accumulation, readback, images, triangles, fuzz_table, bind) = resources;
         let mut image_offset = 0;
+        let mut staged_bytes = 0;
         for (image, format) in scene
             .images
             .iter()
             .zip(&scene.image_formats)
             .filter(|_| !paged)
         {
-            let uploaded = self.check(|| {
-                let count = format.words(image.texel_count());
-                for start in (0..count).step_by(64 * 1024) {
-                    if cancel.load(Ordering::Relaxed) {
-                        return false;
-                    }
-                    let pixels = format.pack(image, start..(start + 64 * 1024).min(count));
-                    self.queue
-                        .write_buffer(&images, image_offset, bytemuck::cast_slice(&pixels));
-                    image_offset += pixels.len() as u64 * WORD_BYTES;
+            let count = format.words(image.texel_count());
+            for start in (0..count).step_by(64 * 1024) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
                 }
-                true
-            })?;
-            if !uploaded {
-                return Ok(());
+                let words = format.pack(image, start..(start + 64 * 1024).min(count));
+                self.check(|| {
+                    self.queue
+                        .write_buffer(&images, image_offset, bytemuck::cast_slice(&words))
+                })?;
+                let bytes = words.len() as u64 * WORD_BYTES;
+                image_offset += bytes;
+                staged_bytes += bytes;
+                // Bound upload staging, batching small images instead of waiting
+                // after every image. The final uploads precede tracing in queue order.
+                if staged_bytes >= 16 * 1024 * 1024 {
+                    self.wait(self.queue.submit([]))?;
+                    staged_bytes = 0;
+                }
             }
-            self.wait(self.queue.submit([]))?;
         }
         let mut photon_state = [0; 4];
         let mut photon_settings = [0.; 4];
@@ -1281,7 +1434,7 @@ impl GpuContext {
                     {
                         let mut pass = encoder.begin_compute_pass(&Default::default());
                         pass.set_pipeline(&pipeline);
-                        pass.set_bind_group(0, &bind, &[]);
+                        pass.set_bind_group(0, &bind, &[0]);
                         pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
                     }
                     self.queue.submit([encoder.finish()])
@@ -1307,20 +1460,45 @@ impl GpuContext {
         let region = request.output_rect();
         let full_pixels = (region.width * region.height) as u64;
         for core in tiles {
-            let rendered = core.expanded(request.size, halo);
+            let rendered = core
+                .expanded(request.size, halo)
+                .aligned(request.size, adaptive_group);
             let [width, height] = rendered.size();
+            let tile_pixels = width * height;
+            let used_film_bytes = tile_pixels as u64 * size_of::<FilmPixel>() as u64 * film_planes;
+            self.check(|| {
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                encoder.clear_buffer(&accumulation, film_offset, Some(used_film_bytes));
+                self.queue.submit([encoder.finish()])
+            })?;
             if let Some(pages) = &mut pages {
                 pages.reset(&self.queue, &fuzz_table);
             }
             let mut guides = None;
             let mut sample = 0;
+            let mut next_slot = 0;
             while sample < request.samples {
                 let until_flush = if custom_flush {
                     flush_samples - sample % flush_samples
                 } else {
                     lanes
                 };
-                let batch = lanes.min(until_flush).min(request.samples - sample);
+                let until_convergence = request.adaptive.map_or(lanes, |settings| {
+                    let minimum = settings.minimum.max(2);
+                    if sample < minimum {
+                        minimum - sample
+                    } else {
+                        4 - (sample - minimum) % 4
+                    }
+                });
+                let batch = lanes
+                    .min(until_flush)
+                    .min(until_convergence)
+                    .min(request.samples - sample);
+                let check_convergence = request.adaptive.is_some_and(|settings| {
+                    let minimum = settings.minimum.max(2);
+                    sample + batch >= minimum && (sample + batch - minimum).is_multiple_of(4)
+                });
                 if cancel.load(Ordering::Relaxed) {
                     return Ok(());
                 }
@@ -1333,13 +1511,28 @@ impl GpuContext {
                 params.sampling[0] = frame_seed;
                 params.photon_state = photon_state;
                 params.photon_settings = photon_settings;
+                let film_start = photon_state[1] * 2;
+                params.dispatch = [
+                    lanes,
+                    batch,
+                    film_start + lanes * tile_pixels as u32,
+                    film_start
+                        + (lanes * lane_planes as u32 + u32::from(paged)) * tile_pixels as u32,
+                ];
                 if let Some(pages) = &pages {
                     params.sampling[2] = pages.texture_table_offset();
                 }
-                loop {
+                let mut submission = loop {
+                    // A slot cannot be overwritten until its earlier dispatch has
+                    // completed. Keep three more submissions queued while waiting.
+                    self.settle(IN_FLIGHT - 1)?;
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let dynamic_offset = next_slot as u64 * uniform_stride;
                     self.queue
-                        .write_buffer(&uniform, 0, bytemuck::bytes_of(&params));
-                    self.check(|| {
+                        .write_buffer(&uniform, dynamic_offset, bytemuck::bytes_of(&params));
+                    let index = self.check(|| {
                         let mut encoder =
                             self.device
                                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1352,17 +1545,27 @@ impl GpuContext {
                                     timestamp_writes: None,
                                 });
                             pass.set_pipeline(&pipeline);
-                            pass.set_bind_group(0, &bind, &[]);
+                            pass.set_bind_group(0, &bind, &[dynamic_offset as u32]);
                             pass.dispatch_workgroups(
                                 (width as u32).div_ceil(8),
                                 (height as u32).div_ceil(8),
                                 batch,
                             );
                         }
+                        if !paged && check_convergence {
+                            let mut pass = encoder.begin_compute_pass(&Default::default());
+                            pass.set_pipeline(adaptive_pipeline.as_ref().unwrap());
+                            pass.set_bind_group(0, &bind, &[dynamic_offset as u32]);
+                            pass.dispatch_workgroups(
+                                (width as u32).div_ceil(adaptive_group as u32).div_ceil(8),
+                                (height as u32).div_ceil(adaptive_group as u32).div_ceil(8),
+                                1,
+                            );
+                        }
                         self.queue.submit([encoder.finish()])
-                    })
-                    .and_then(|index| self.wait(index))?;
-                    let Some(pages) = &mut pages else { break };
+                    })?;
+                    let Some(pages) = &mut pages else { break index };
+                    self.wait(index.clone())?;
                     if cancel.load(Ordering::Relaxed) {
                         return Ok(());
                     }
@@ -1370,7 +1573,8 @@ impl GpuContext {
                     let faults = self.read_storage::<FilmPixel>(
                         &accumulation,
                         &readback,
-                        (fault_count * size_of::<FilmPixel>()) as u64,
+                        u64::from(params.dispatch[3] - fault_count as u32)
+                            * size_of::<FilmPixel>() as u64,
                         fault_count,
                     )?;
                     if !self.check(|| {
@@ -1383,28 +1587,52 @@ impl GpuContext {
                             &fuzz_table,
                         )
                     })?? {
-                        break;
+                        break index;
                     }
                     params.sampling[3] = 1;
+                };
+                // The resident dispatch was submitted from the current ring slot.
+                // Paged replay synchronizes explicitly; resident work stays queued.
+                if paged && check_convergence {
+                    submission = self.check(|| {
+                        let mut encoder = self.device.create_command_encoder(&Default::default());
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(adaptive_pipeline.as_ref().unwrap());
+                        pass.set_bind_group(
+                            0,
+                            &bind,
+                            &[(next_slot as u64 * uniform_stride) as u32],
+                        );
+                        pass.dispatch_workgroups(
+                            (width as u32).div_ceil(adaptive_group as u32).div_ceil(8),
+                            (height as u32).div_ceil(adaptive_group as u32).div_ceil(8),
+                            1,
+                        );
+                        drop(pass);
+                        self.queue.submit([encoder.finish()])
+                    })?;
                 }
+                self.enqueue(submission)?;
+                let dynamic_offset = (next_slot as u64 * uniform_stride) as u32;
+                next_slot = (next_slot + 1) % IN_FLIGHT;
                 let previous_sample = sample;
                 sample += batch;
-                let batch_work = (core.width * core.height) as u64 * u64::from(batch);
-                let final_sample = sample == request.samples;
+                let mut batch_work = (core.width * core.height) as u64 * u64::from(batch);
+                let mut final_sample = sample == request.samples;
                 let flush = !custom_flush || sample % flush_samples == 0;
                 let previous_flush = if custom_flush {
                     previous_sample / flush_samples * flush_samples
                 } else {
                     previous_sample
                 };
-                let filter = (!request.full_render || final_sample)
+                let mut filter = (!request.full_render || final_sample)
                     && request
                         .denoise
                         .update_between(previous_flush, sample, final_sample);
                 let publish_export_preview =
-                    request.full_render && flush && export_preview_due(last_preview);
+                    request.full_render && export_preview_due(last_preview);
                 let reached_milestone = (previous_sample + 1).next_power_of_two() <= sample;
-                let update_viewport = !request.full_render
+                let mut update_viewport = !request.full_render
                     && (final_sample
                         || flush
                             && (custom_flush
@@ -1416,11 +1644,25 @@ impl GpuContext {
                     let pixels = self.read_tile(
                         &accumulation,
                         &readback,
-                        film_offset,
-                        width * height,
-                        lanes as usize,
+                        &bind,
+                        dynamic_offset,
+                        &params,
+                        resolve_pipeline.as_ref(),
                     )?;
-                    let film = Film::from_tile(request.size, rendered, sample, pixels);
+                    if request.adaptive.is_some() && pixels.iter().all(|p| p.base_moments[3] < 0.) {
+                        // All groups stopped. Credit the unused sample budget as
+                        // completed tile work, retaining actual per-pixel counts.
+                        sample = request.samples;
+                        batch_work =
+                            (core.width * core.height) as u64 * u64::from(sample - previous_sample);
+                        final_sample = true;
+                        update_viewport |= !request.full_render;
+                        filter = request.denoise.update_between(previous_flush, sample, true);
+                    }
+                    let mut film = Film::from_tile(request.size, rendered, sample, pixels);
+                    if request.adaptive.is_some() {
+                        film.import_gpu_sample_counts();
+                    }
                     let finish_now = finish.active() && (update_viewport || final_sample);
                     if guides.is_none() && (filter || finish_now) {
                         guides = scene.guide_scene.as_ref().unwrap().guide_tile(
@@ -1514,14 +1756,23 @@ impl GpuContext {
                         rendered,
                         core,
                     );
-                    let update = if let Some(raw_image) = &output.raw_image {
+                    let completed =
+                        output.work + batch_work == full_pixels * u64::from(request.samples);
+                    let interval =
+                        Duration::from_millis(if request.full_render { 250 } else { 33 });
+                    let publish = completed
+                        || output
+                            .last_publication
+                            .is_none_or(|last| last.elapsed() >= interval);
+                    // Coalesce tile/device updates before cloning a full image.
+                    let update = if !publish {
+                        None
+                    } else if let Some(raw_image) = &output.raw_image {
                         Some(RenderImages {
                             raw: raw_image.clone(),
                             filtered: filtered.map(|_| output.image.clone()),
                         })
-                    } else if publish_export_preview
-                        || output.work + batch_work == full_pixels * u64::from(request.samples)
-                    {
+                    } else if publish_export_preview || completed {
                         last_preview = Some(Instant::now());
                         Some(RenderImages::raw(export_preview_region(
                             &output.image,
@@ -1530,6 +1781,14 @@ impl GpuContext {
                     } else {
                         None
                     };
+                    if update.is_some() {
+                        output.last_publication = Some(Instant::now());
+                    }
+                    if publish_export_preview {
+                        // A coalesced image still consumed this worker's readback
+                        // cadence; do not resolve it again on every following batch.
+                        last_preview = Some(Instant::now());
+                    }
                     output.work += batch_work;
                     let samples = (output.work / full_pixels) as u32;
                     (output.progress)(samples, update);
@@ -1548,47 +1807,54 @@ impl GpuContext {
         &self,
         source: &wgpu::Buffer,
         readback: &wgpu::Buffer,
-        offset: u64,
-        pixels: usize,
-        lanes: usize,
+        bind: &wgpu::BindGroup,
+        dynamic_offset: u32,
+        params: &Parameters,
+        pipeline: Option<&wgpu::ComputePipeline>,
     ) -> Result<Vec<FilmPixel>, String> {
-        let mut result =
-            self.read_storage::<FilmPixel>(source, readback, offset, pixels * lanes)?;
-        for pixel in &mut result {
-            for value in pixel
-                .beauty
-                .iter_mut()
-                .chain(&mut pixel.transmission)
-                .chain(&mut pixel.base_moments)
-            {
-                if !value.is_finite() {
-                    *value = 0.;
-                }
-            }
-        }
-        // Every invocation writes its own sample lane, so accumulation needs no atomics.
-        let (first, remaining) = result.split_at_mut(pixels);
-        for plane in remaining.chunks_exact(pixels) {
-            for (total, pixel) in first.iter_mut().zip(plane) {
-                for (sum, value) in total
-                    .beauty
-                    .iter_mut()
-                    .chain(&mut total.transmission)
-                    .chain(&mut total.base_moments)
-                    .zip(
-                        pixel
+        let pixels = params.tile[0] as usize * params.tile[1] as usize;
+        let Some(pipeline) = pipeline else {
+            return self
+                .read_storage::<FilmPixel>(
+                    source,
+                    readback,
+                    u64::from(params.photon_state[1]) * size_of::<GpuPhoton>() as u64,
+                    pixels,
+                )
+                .map(|mut pixels| {
+                    for pixel in &mut pixels {
+                        for value in pixel
                             .beauty
-                            .into_iter()
-                            .chain(pixel.transmission)
-                            .chain(pixel.base_moments),
-                    )
-                {
-                    *sum += value;
-                }
-            }
-        }
-        result.truncate(pixels);
-        Ok(result)
+                            .iter_mut()
+                            .chain(&mut pixel.transmission)
+                            .chain(&mut pixel.base_moments)
+                        {
+                            if !value.is_finite() {
+                                *value = 0.;
+                            }
+                        }
+                    }
+                    pixels
+                });
+        };
+        self.check(|| {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[dynamic_offset]);
+            pass.dispatch_workgroups(params.tile[0].div_ceil(8), params.tile[1].div_ceil(8), 1);
+            drop(pass);
+            self.queue.submit([encoder.finish()])
+        })?;
+        // Queue order makes the resolve see every preceding sample, and the
+        // staged copy waits for resolve. The copy's wait settles queued sample
+        // batches first, one at a time. Transfer one plane regardless of lanes.
+        self.read_storage::<FilmPixel>(
+            source,
+            readback,
+            u64::from(params.dispatch[3]) * size_of::<FilmPixel>() as u64,
+            pixels,
+        )
     }
 
     fn read_storage<T: Pod>(
@@ -1717,6 +1983,15 @@ fn parameters(
             if transport.denoise_volume { 1. } else { 0. },
         ],
         sampling: [0, request.sampling.coherent_ratio.to_bits(), 0, 0],
+        dispatch: [1, 1, 0, 0],
+        adaptive: request.adaptive.map_or([0.; 4], |settings| {
+            [
+                settings.threshold,
+                settings.minimum.max(2) as f32,
+                settings.group.clamp(1, 4) as f32,
+                settings.exposure,
+            ]
+        }),
         photon_state: [0; 4],
         photon_settings: [0.; 4],
         photon_guide: [0.; 4],
@@ -1771,7 +2046,7 @@ fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLay
         visibility: wgpu::ShaderStages::COMPUTE,
         ty: wgpu::BindingType::Buffer {
             ty,
-            has_dynamic_offset: false,
+            has_dynamic_offset: matches!(ty, wgpu::BufferBindingType::Uniform),
             min_binding_size: None,
         },
         count: None,
@@ -1809,14 +2084,16 @@ mod tests {
     }
     #[test]
     fn shader_parses_and_validates_without_a_gpu() {
-        let module = naga::front::wgsl::parse_str(SHADER)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
+        for source in [SHADER, PHOTON_SHADER, RESOLVE_SHADER, ADAPTIVE_SHADER] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
     }
     #[test]
     fn traversal_flags_mark_only_map_free_opaque_materials() {
@@ -1842,7 +2119,7 @@ mod tests {
     }
     #[test]
     fn storage_layouts_match_wgsl_and_uv1_is_packed() {
-        assert_eq!(std::mem::size_of::<Parameters>(), 528);
+        assert_eq!(std::mem::size_of::<Parameters>(), 560);
         assert_eq!(std::mem::size_of::<FilmPixel>(), 48);
         assert_eq!(
             std::mem::size_of::<GpuPhoton>(),
