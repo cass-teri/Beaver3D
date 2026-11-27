@@ -278,9 +278,11 @@ fn native_paged_geometry_and_texture_match_resident_samples() {
     let center = resident.pixels[16 * 32 + 16];
     assert!(center.r() > 0 && center.g() > 0 && center.a() == 255);
 
-    req.sampling.gpu_budget_mib = 1;
+    // The shared OpenPBR LUT is already over 1 MiB. Fit it plus a small
+    // working set, while keeping the combined scene too large to be resident.
+    req.sampling.gpu_budget_mib = 2;
     let paged = device(wgpu::Limits {
-        max_storage_buffer_binding_size: 512 * 1024,
+        max_storage_buffer_binding_size: 2 * 1024 * 1024,
         ..wgpu::Limits::default()
     })
     .render_tiled(&req, &cancel, 16, None, None, |_, _| {})

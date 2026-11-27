@@ -20,15 +20,16 @@ struct Emitter {triangle:u32,cdf:f32,area_pdf:f32,padding:f32}
 @group(0) @binding(1) var<storage,read> triangles:array<Triangle>;
 @group(0) @binding(2) var<storage,read> nodes:array<Node>;
 @group(0) @binding(3) var<storage,read> materials:array<Material>;
-@group(0) @binding(4) var<storage,read> images:array<vec2u>;
+@group(0) @binding(4) var<storage,read> images:array<u32>;
 struct FilmPixel {beauty:vec4f, transmission:vec4f, base_moments:vec4f}
 @group(0) @binding(5) var<storage,read_write> film:array<FilmPixel>;
 // Missing inputs invalidate the whole invocation, including camera coverage.
 var<private> page_fault:u32;
 // Match the page sizes and LUT length in gpu/paging.rs.
-const PAGE_TABLE_START:u32 = 70688u;
+const TEXTURE_DECODE_START:u32 = 70688u;
+const PAGE_TABLE_START:u32 = 70944u;
 const TRIANGLES_PER_PAGE:u32 = 1024u;
-const TEXELS_PER_PAGE:u32 = 16384u;
+const WORDS_PER_PAGE:u32 = 32768u;
 fn page_slot(entry:u32)->u32 {
     let slot=u32(beaver_openpbr_luts.data[entry].x);
     if slot==0u && page_fault==0u { page_fault=entry-PAGE_TABLE_START+1u; }
@@ -40,11 +41,11 @@ fn triangle_at(index:u32)->Triangle {
     if slot==0u { return Triangle(); }
     return triangles[(slot-1u)*TRIANGLES_PER_PAGE+index%TRIANGLES_PER_PAGE];
 }
-fn texel_at(index:u32)->vec2u {
+fn image_word(index:u32)->u32 {
     if params.sampling.z==0u { return images[index]; }
-    let slot=page_slot(params.sampling.z+index/TEXELS_PER_PAGE);
-    if slot==0u { return vec2u(0u); }
-    return images[(slot-1u)*TEXELS_PER_PAGE+index%TEXELS_PER_PAGE];
+    let slot=page_slot(params.sampling.z+index/WORDS_PER_PAGE);
+    if slot==0u { return 0u; }
+    return images[(slot-1u)*WORDS_PER_PAGE+index%WORDS_PER_PAGE];
 }
 const PI:f32=3.141592653589793;
 const TAU:f32=6.283185307179586;
@@ -94,21 +95,36 @@ fn studio_direction(local: vec3f, radius: f32, rng: ptr<function, u32>) -> vec3f
     let r = radius * sqrt(random(rng));
     return unit(world + r * (cos(angle) * tangent + sin(angle) * bitangent));
 }
-fn pixel_at(offset:u32,size:vec2u,p:vec2i,wrap_v:bool)->vec4f {
+fn pixel_at(offset:u32,size:vec2u,p:vec2i,wrap_v:bool,format:u32)->vec4f {
     let w=i32(size.x);let h=i32(size.y);let x=((p.x%w)+w)%w;
     var y=clamp(p.y,0,h-1);if wrap_v {y=((p.y%h)+h)%h;}
-    let packed=texel_at(offset+u32(y)*size.x+u32(x));
+    let index=u32(y)*size.x+u32(x);
+    if format!=0u {
+        if format>=3u {
+            let byte=(image_word(offset+index/4u)>>((index%4u)*8u))&255u;
+            let decoded=beaver_openpbr_luts.data[TEXTURE_DECODE_START+byte];
+            return vec4f(vec3f(select(decoded.x,decoded.y,format==4u)),1.0);
+        }
+        let packed=image_word(offset+index);
+        let bytes=(vec4u(packed)>>vec4u(0u,8u,16u,24u))&vec4u(255u);
+        let channel=select(0u,1u,format==2u);
+        return vec4f(beaver_openpbr_luts.data[TEXTURE_DECODE_START+bytes.x][channel],
+            beaver_openpbr_luts.data[TEXTURE_DECODE_START+bytes.y][channel],
+            beaver_openpbr_luts.data[TEXTURE_DECODE_START+bytes.z][channel],
+            beaver_openpbr_luts.data[TEXTURE_DECODE_START+bytes.w].x);
+    }
+    let packed=vec2u(image_word(offset+2u*index),image_word(offset+2u*index+1u));
     // Upload clamps to nonnegative finite half-floats. Expand them without
     // requiring a native half-float shader capability on downlevel adapters.
     let bits=vec4u(packed.x,packed.x>>16u,packed.y,packed.y>>16u)&vec4u(32767u);
     let normals=bitcast<vec4f>((bits<<vec4u(13u))+vec4u(0x38000000u));
     return select(vec4f(bits)*0.000000059604644775390625,normals,bits>=vec4u(1024u));
 }
-fn bilinear(offset:u32,size:vec2u,uv:vec2f,wrap_v:bool)->vec4f {
+fn bilinear(offset:u32,size:vec2u,uv:vec2f,wrap_v:bool,format:u32)->vec4f {
     var v=clamp(uv.y,0.0,1.0);if wrap_v {v=fract(uv.y);}
     let p=vec2f(fract(uv.x),v)*vec2f(size)-0.5;let f=fract(p);let q=vec2i(floor(p));
-    let a=pixel_at(offset,size,q,wrap_v);let b=pixel_at(offset,size,q+vec2i(1,0),wrap_v);
-    let c=pixel_at(offset,size,q+vec2i(0,1),wrap_v);let d=pixel_at(offset,size,q+vec2i(1,1),wrap_v);
+    let a=pixel_at(offset,size,q,wrap_v,format);let b=pixel_at(offset,size,q+vec2i(1,0),wrap_v,format);
+    let c=pixel_at(offset,size,q+vec2i(0,1),wrap_v,format);let d=pixel_at(offset,size,q+vec2i(1,1),wrap_v,format);
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 fn sample_map(map:Map,uv:vec4f)->vec3f {
@@ -120,7 +136,7 @@ fn sample_map(map:Map,uv:vec4f)->vec3f {
         let edge = 0.5 / vec2f(map.info.yz);
         st = clamp(st, edge, 1.0-edge);
     }
-    let pixel=bilinear(map.info.x,map.info.yz,st,true);
+    let pixel=bilinear(map.info.x,map.info.yz,st,true,map.info.w>>11u);
     let channel=map.info.w&255u;
     let alpha=select(1.0,max(pixel.a,1e-10),(map.info.w&1024u)!=0u&&channel!=3u);
     if channel==4u {return pixel.rgb/alpha;}
@@ -385,7 +401,7 @@ fn environment_world(direction:vec3f)->vec3f {
 fn environment(d:vec3f)->vec3f {
     if params.scene.w==0u {return vec3f(params.light.z*0.22);}
     let direction=unit(environment_local(d));let uv=vec2f((atan2(direction.z,direction.x)+params.environment.x)/TAU+0.5,acos(clamp(direction.y,-1.0,1.0))/PI);
-    return bilinear(params.scene.z,params.environment_size.xy,uv,false).rgb*params.light.z*params.environment.yzw;
+    return bilinear(params.scene.z,params.environment_size.xy,uv,false,params.scene.w>>11u).rgb*params.light.z*params.environment.yzw;
 }
 struct EnvironmentSample {direction:vec3f,pdf:f32}
 fn environment_pdf(d:vec3f,n:vec3f)->f32 {

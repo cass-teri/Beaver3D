@@ -254,7 +254,9 @@ speedups, and compare fixed-seed output for work that preserves the estimator.
   - [x] Pass 173 Rust tests and 10 native GPU tests on software Vulkan (llvmpipe). Four native tests cannot pass there: llvmpipe is not offered as a render device, its software pipeline compile exceeds two 20-second fallback deadlines, and the paging test's 1 MiB budget is smaller than the 1.1 MiB OpenPBR LUT table. The subsurface backlight colour check fails the same way without these changes, while its GPU image still matches the CPU.
   - [x] Compare fixed-seed renders of a textured, emissive, glass and cutout scene. The map and emitter changes are bit-identical. Shadow culling and the opaque fast path skip random draws, so only the noise changes: 6×6 block means differ by 0.17% at 64 samples and 0.08% at 256.
   - [ ] Time a Playground final render on the RTX 3080 Ti before and after.
-- [ ] Store 8-bit GPU textures at 4 bytes per texel, or 1 for single-channel maps, instead of 8. Measure texture bandwidth, and check whether the Playground then fits without the [automatic downscale](rust/src/gpu/mod.rs#L464).
+- [ ] Store 8-bit GPU textures at 4 bytes per texel, or 1 for single-channel maps, instead of 8.
+  - [x] Keep compact RGBA8 and opaque grayscale sources at 4 and 1 bytes per texel (word-pad grayscale tails); retain RGBA16F for float/HDR sources. Use the same packing for resident uploads, virtual texture pages, and automatic budget fitting, decoding sRGB before filtering with the previous half-float rounding.
+  - [ ] Measure texture bandwidth and check whether the Playground fits without automatic downscaling; validate native image parity. Awaiting maintainer testing.
 - [ ] Reduce noise per sample without changing the converged image.
   - [ ] Use low-discrepancy samples for the lens, light selection and position, and BSDF directions on early bounces. Only pixel jitter uses Sobol today.
   - [ ] Skip light sampling at near-mirror vertices and give BSDF-sampled light hits full MIS weight there. OpenPBR clamps roughness at 0.001, so smooth glass still traces five shadow rays per bounce.

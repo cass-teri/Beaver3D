@@ -260,6 +260,15 @@ impl ImageMap {
             .as_ref()
             .map_or(self.pixels.len(), |compact| compact.texels.len())
     }
+    /// Original bytes and their colour transfer, for lossless compact GPU upload.
+    pub(crate) fn compact_texels(&self) -> Option<(&[[u8; 4]], bool)> {
+        self.compact.as_ref().map(|compact| {
+            (
+                compact.texels.as_slice(),
+                std::ptr::eq(compact.color, &*SRGB_DECODE),
+            )
+        })
+    }
     #[inline]
     pub(crate) fn texel(&self, index: usize) -> [f32; 4] {
         match &self.compact {
@@ -268,6 +277,7 @@ impl ImageMap {
         }
     }
     /// Linear texels for a contiguous range, decoding compact storage on demand.
+    #[cfg(test)]
     pub(crate) fn texels(&self, range: std::ops::Range<usize>) -> std::borrow::Cow<'_, [[f32; 4]]> {
         match &self.compact {
             None => std::borrow::Cow::Borrowed(&self.pixels[range]),

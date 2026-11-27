@@ -1,5 +1,5 @@
 //! Portable wgpu compute path tracing. CPU material images are uploaded as
-//! packed linear RGBA16F texels; no native ray tracing extension is required.
+//! compact 8-bit or linear RGBA16F texels; no native ray tracing extension is required.
 use crate::pathtrace::fuzz_lut;
 use crate::{
     assets::{ImageMap, SceneAssets},
@@ -23,6 +23,7 @@ use std::{
 use wgpu::util::DeviceExt;
 
 mod paging;
+mod textures;
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/trace.wgsl"));
 const PHOTON_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/photons.wgsl"));
 const TILE: usize = 512;
@@ -31,7 +32,7 @@ const TILE: usize = 512;
 /// of their imported resolution on the GPU; 2 GiB keeps them close to the CPU
 /// render. Scenes beyond it still shrink uniformly; a GPU budget pages instead.
 const IMAGE_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
-const TEXEL_BYTES: u64 = 8;
+use textures::WORD_BYTES;
 const PHOTON_BATCH: u32 = 16_384;
 
 pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
@@ -215,6 +216,7 @@ struct PackedScene<'a> {
     nodes: Vec<FlatNode>,
     materials: Vec<GpuMaterial>,
     images: Vec<Cow<'a, ImageMap>>,
+    image_formats: Vec<textures::Format>,
     environment: [u32; 4],
     image_bytes: u64,
     guide_scene: Option<TraceScene>,
@@ -444,31 +446,42 @@ impl<'a> PackedScene<'a> {
                 1,
             ]
         });
-        // Pack by actual texel count so a wide UDIM atlas does not inflate
-        // the allocation for every other texture in the scene.
-        let texel_budget = image_budget.map_or(u64::from(u32::MAX), |budget| {
-            budget.min(IMAGE_BUDGET) / TEXEL_BYTES
+        let image_formats: Vec<_> = images
+            .iter()
+            .map(|image| textures::Format::for_image(image))
+            .collect();
+        // Offsets and paging address u32 words. Account for each image's actual
+        // format before deciding whether imported textures need downscaling.
+        let word_budget = image_budget.map_or(u64::from(u32::MAX), |budget| {
+            budget.min(IMAGE_BUDGET) / WORD_BYTES
         });
-        if texel_budget < images.len().max(1) as u64 {
+        if word_budget
+            < image_formats
+                .iter()
+                .map(|format| format.words(1) as u64)
+                .sum::<u64>()
+                .max(1)
+        {
             return Err("GPU image budget cannot fit one texel per image".into());
         }
-        let texels_at = |scale: f64| {
+        let words_at = |scale: f64| {
             images
                 .iter()
-                .map(|image| {
+                .zip(&image_formats)
+                .map(|(image, format)| {
                     let [width, height] = image.scaled_dimensions(scale);
-                    width as u64 * height as u64
+                    format.words(width * height) as u64
                 })
                 .sum::<u64>()
         };
-        if texels_at(1.) > texel_budget {
+        if words_at(1.) > word_budget {
             if image_budget.is_none() {
                 return Err("GPU scene exceeds the virtual texture address space".into());
             }
             let (mut low, mut high) = (0., 1.);
             for _ in 0..24 {
                 let scale = (low + high) * 0.5;
-                if texels_at(scale) <= texel_budget {
+                if words_at(scale) <= word_budget {
                     low = scale;
                 } else {
                     high = scale;
@@ -483,12 +496,13 @@ impl<'a> PackedScene<'a> {
                 }
             }
         }
-        let mut texels = 0;
+        let mut words = 0;
         let offsets: Vec<_> = images
             .iter()
-            .map(|image| {
-                let offset = texels;
-                texels += image.texel_count() as u32;
+            .zip(&image_formats)
+            .map(|(image, format)| {
+                let offset = words;
+                words += format.words(image.texel_count()) as u32;
                 offset
             })
             .collect();
@@ -497,6 +511,7 @@ impl<'a> PackedScene<'a> {
                 if map.info[1] > 0 {
                     let index = map.info[0] as usize;
                     let image = &images[index];
+                    map.info[3] |= (image_formats[index] as u32) << 11;
                     map.info[..3].copy_from_slice(&[
                         offsets[index],
                         image.width as u32,
@@ -513,8 +528,9 @@ impl<'a> PackedScene<'a> {
                 image.width as u32,
                 image.height as u32,
             ]);
+            environment[3] |= (image_formats[environment_index] as u32) << 11;
         }
-        let image_bytes = u64::from(texels.max(1)) * TEXEL_BYTES;
+        let image_bytes = u64::from(words.max(1)) * WORD_BYTES;
         let (environment_cdf, environment_grid) = if environment[3] > 0 {
             let distribution =
                 crate::environment_sampling::Distribution::new(&images[environment_index]);
@@ -535,6 +551,7 @@ impl<'a> PackedScene<'a> {
             nodes,
             materials,
             images,
+            image_formats,
             environment,
             image_bytes,
             guide_scene,
@@ -1116,6 +1133,7 @@ impl GpuContext {
                     .iter()
                     .map(|v| [f32::from(*v), 0., 0., 0.]),
             );
+            fuzz_values.extend(textures::decode_table());
             fuzz_values.resize(
                 fuzz_values.len() + pages.as_ref().map_or(0, |p| p.table_len()),
                 [0.; 4],
@@ -1214,18 +1232,22 @@ impl GpuContext {
         })?;
         let (uniform, accumulation, readback, images, triangles, fuzz_table, bind) = resources;
         let mut image_offset = 0;
-        for image in scene.images.iter().filter(|_| !paged) {
+        for (image, format) in scene
+            .images
+            .iter()
+            .zip(&scene.image_formats)
+            .filter(|_| !paged)
+        {
             let uploaded = self.check(|| {
-                let count = image.texel_count();
+                let count = format.words(image.texel_count());
                 for start in (0..count).step_by(64 * 1024) {
                     if cancel.load(Ordering::Relaxed) {
                         return false;
                     }
-                    let chunk = image.texels(start..(start + 64 * 1024).min(count));
-                    let pixels = pack_texels(&chunk);
+                    let pixels = format.pack(image, start..(start + 64 * 1024).min(count));
                     self.queue
                         .write_buffer(&images, image_offset, bytemuck::cast_slice(&pixels));
-                    image_offset += chunk.len() as u64 * TEXEL_BYTES;
+                    image_offset += pixels.len() as u64 * WORD_BYTES;
                 }
                 true
             })?;
@@ -1755,13 +1777,6 @@ fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLay
         count: None,
     }
 }
-fn pack_texels(pixels: &[[f32; 4]]) -> Vec<u16> {
-    pixels
-        .iter()
-        .flat_map(|p| p.map(|v| half::f16::from_f32(v.clamp(0., 65504.)).to_bits()))
-        .collect()
-}
-
 fn storage(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -1887,7 +1902,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(packed.images.len(), 130);
-        assert_eq!(packed.image_bytes, 130 * 1024 * TEXEL_BYTES);
+        assert_eq!(packed.image_bytes, 130 * 1024 * WORD_BYTES);
         for (index, material) in packed.materials.iter().enumerate() {
             let info = material.maps[0].info;
             assert_eq!(info[0], index as u32 * 1024);

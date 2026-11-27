@@ -3,10 +3,10 @@
 use super::*;
 
 const TRIANGLES_PER_PAGE: usize = 1024;
-const TEXELS_PER_PAGE: usize = 16_384;
+const WORDS_PER_PAGE: usize = 32_768;
 const TRIANGLE_PAGE_BYTES: u64 = (TRIANGLES_PER_PAGE * size_of::<GpuTriangle>()) as u64;
-const TEXEL_PAGE_BYTES: u64 = TEXELS_PER_PAGE as u64 * TEXEL_BYTES;
-pub(super) const TABLE_START: u64 = (crate::openpbr::GPU_LUT_LEN * size_of::<[f32; 4]>()) as u64;
+const TEXEL_PAGE_BYTES: u64 = WORDS_PER_PAGE as u64 * WORD_BYTES;
+pub(super) const TABLE_START: u64 = (textures::LUT_LEN * size_of::<[f32; 4]>()) as u64;
 
 pub(super) struct Pages {
     triangle_count: usize,
@@ -22,7 +22,7 @@ impl Pages {
     pub(super) fn new(scene: &PackedScene<'_>, budget: u64, binding: u64) -> Result<Self, String> {
         let triangle_count = scene.triangles.len().div_ceil(TRIANGLES_PER_PAGE);
         let texel_count =
-            (scene.image_bytes as usize / TEXEL_BYTES as usize).div_ceil(TEXELS_PER_PAGE);
+            (scene.image_bytes as usize / WORD_BYTES as usize).div_ceil(WORDS_PER_PAGE);
         let table_bytes = ((triangle_count + texel_count) * size_of::<[f32; 4]>()) as u64;
         if TABLE_START + table_bytes > binding {
             return Err("GPU scene page table exceeds the storage binding limit".into());
@@ -46,8 +46,9 @@ impl Pages {
         let image_ends = scene
             .images
             .iter()
-            .scan(0, |end, image| {
-                *end += image.texel_count();
+            .zip(&scene.image_formats)
+            .scan(0, |end, (image, format)| {
+                *end += format.words(image.texel_count());
                 Some(*end)
             })
             .collect();
@@ -75,7 +76,7 @@ impl Pages {
     }
 
     pub(super) fn texture_table_offset(&self) -> u32 {
-        (crate::openpbr::GPU_LUT_LEN + self.triangle_count) as u32
+        (textures::LUT_LEN + self.triangle_count) as u32
     }
 
     pub(super) fn reset(&mut self, queue: &wgpu::Queue, table: &wgpu::Buffer) {
@@ -133,9 +134,9 @@ impl Pages {
             } else {
                 let slot = self.next_texel;
                 self.next_texel += 1;
-                let mut start = (page - self.triangle_count) * TEXELS_PER_PAGE;
+                let mut start = (page - self.triangle_count) * WORDS_PER_PAGE;
                 let end =
-                    (start + TEXELS_PER_PAGE).min(self.image_ends.last().copied().unwrap_or(0));
+                    (start + WORDS_PER_PAGE).min(self.image_ends.last().copied().unwrap_or(0));
                 let mut offset = slot as u64 * TEXEL_PAGE_BYTES;
                 for (index, &image_end) in self
                     .image_ends
@@ -147,12 +148,12 @@ impl Pages {
                         break;
                     }
                     let image = &scene.images[index];
-                    let image_start = image_end - image.texel_count();
+                    let format = scene.image_formats[index];
+                    let image_start = image_end - format.words(image.texel_count());
                     let chunk_end = image_end.min(end);
-                    let pixels =
-                        pack_texels(&image.texels(start - image_start..chunk_end - image_start));
+                    let pixels = format.pack(image, start - image_start..chunk_end - image_start);
                     queue.write_buffer(images, offset, bytemuck::cast_slice(&pixels));
-                    offset += (chunk_end - start) as u64 * TEXEL_BYTES;
+                    offset += (chunk_end - start) as u64 * WORD_BYTES;
                     start = chunk_end;
                 }
                 slot
