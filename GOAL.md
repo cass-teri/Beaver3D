@@ -29,6 +29,11 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [x] Add a manual GitHub Actions job for installer artifacts and install/uninstall verification.
   - [x] Publish the versioned Windows prerelease with the installer, checksum, and verified-platform limitations: [v0.10.1](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1).
 
+- [x] Launch the Windows application from shortcuts without a console window.
+  - [x] Build a GUI-subsystem executable and suppress consoles for background helpers.
+  - [x] Preserve command-line streams and make installer verification wait for the GUI executable.
+  - [x] Build the Windows release; verify the GUI subsystem, benchmark/error/worker streams and a real USD import; pass all four Windows sequence-export regression tests.
+
 ## FBX import and animation
 
 - [x] Complete FBX scene and animation import.

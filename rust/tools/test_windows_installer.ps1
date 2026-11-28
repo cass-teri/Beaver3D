@@ -24,7 +24,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Installed Python runtime failed.' }
     Remove-Item Env:BEAVER_USD_PYTHON -ErrorAction SilentlyContinue
     foreach ($fixture in @('rust/tests/fixtures/OpenPBRStudy/OpenPBRStudy.usda', 'TestAssets/StudioRobot/StudioRobot.usdc')) {
-        & (Join-Path $applicationDirectory 'Beaver3D.exe') --benchmark-usd (Join-Path $repoRoot $fixture)
+        # A pipeline makes PowerShell wait for a GUI-subsystem executable.
+        & (Join-Path $applicationDirectory 'Beaver3D.exe') --benchmark-usd (Join-Path $repoRoot $fixture) | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Installed application import failed: $fixture" }
     }
 } finally {

@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{BufReader, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -221,7 +221,7 @@ fn export_blend(
     fs::write(&script, include_str!("../tools/export_blend.py")).map_err(|e| e.to_string())?;
     let log_path = dir.join("blender.log");
     let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
-    let child = Command::new(blender())
+    let child = crate::process::background_command(blender())
         .args(["--background", "--factory-startup", "--disable-autoexec"])
         .arg(input)
         .args(["--python-exit-code", "1", "--python"])
@@ -327,7 +327,7 @@ fn export_spp(
     }
     let log_path = dir.join("painter.log");
     let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
-    let child = Command::new(python()?)
+    let child = crate::process::background_command(python()?)
         .arg("-B")
         .arg(dir.join("import_spp.py"))
         .arg("--input")
@@ -482,7 +482,7 @@ fn import_with_preview(
     }
     // -I omits the script directory from sys.path; load only our private helper.
     let log = fs::File::create(dir.join("errors.log")).map_err(|e| e.to_string())?;
-    let child = Command::new(python()?)
+    let child = crate::process::background_command(python()?)
         .args(["-I", "-B"])
         .arg(dir.join("bridge.py"))
         .arg("--input")
@@ -743,7 +743,7 @@ mod tests {
     fn blender_animation_imports_as_a_timeline_track() {
         let folder = tempfile::tempdir().unwrap();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/blend_animation_fixture.py");
-        let status = Command::new(blender())
+        let status = crate::process::background_command(blender())
             .args([
                 "--background",
                 "--factory-startup",

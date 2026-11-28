@@ -135,6 +135,13 @@ sh rust/build-macos.sh
 
 Output: `dist/Beaver3D.app`. The bundle is locally ad-hoc signed; distributing to other Macs requires developer signing/notarization. Windows/Linux run the executable produced by Cargo.
 
+Windows builds open only the application window when launched directly or from
+a shortcut. Background helpers also run without console windows. Command-line
+benchmark and render-worker modes retain redirected input/output. In PowerShell,
+pipe command-line invocations to `Out-Host` (for example,
+`& ./rust/target/release/beaver3d-rust.exe --benchmark 100 | Out-Host`) to wait for
+the GUI executable to finish and display its output.
+
 ## Render regions and renderer presets
 
 Enable **Render region** in the Output panel and enter X, Y, width, and height

@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod append;
 mod assets;
 mod benchmark;
@@ -29,6 +31,7 @@ mod pathtrace;
 mod plates;
 mod post_process;
 mod preferences;
+mod process;
 mod render_controls;
 mod render_job;
 mod sequence_export;
@@ -1141,6 +1144,12 @@ fn section(ui: &mut egui::Ui, title: &str) {
 }
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("--render-worker" | "--benchmark-usd" | "--benchmark")
+    ) {
+        process::attach_parent_console();
+    }
     if args.get(1).map(String::as_str) == Some("--render-worker") {
         if let Err(error) = distributed::worker() {
             eprintln!("{error}");

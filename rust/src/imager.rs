@@ -1,7 +1,7 @@
 use crate::document::V3;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use std::{path::Path, process::Command, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 const DISPLAY_SIZE: usize = 65;
 const DISPLAY_ZERO: f32 = 18.;
@@ -192,7 +192,7 @@ pub(crate) fn bake_display(
     view: &str,
     input: &str,
 ) -> Result<Value, String> {
-    let result = Command::new(crate::usd::python()?)
+    let result = crate::process::background_command(crate::usd::python()?)
         .args(["-I", "-B", "-c", include_str!("../tools/bake_display.py")])
         .arg(path.unwrap_or_else(|| Path::new("")))
         .args([display, view, input])

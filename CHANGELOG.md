@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Windows shortcuts open only the application window. Background import, color-management, rendering and export helpers run without opening console windows.
+
 - Add a dockable **Sequence Export** panel for rendered PNG and linear EXR sequences, with H.264 MP4 and animated GIF output, editable frame rate and width, GIF looping, background progress and cancellation, and protected output files. Completed renders load automatically; older sequence folders can be selected. FFmpeg is provisioned with pinned checksums and bundled with builds and Windows/macOS packages.
 
 Rendering speed work that keeps the converged image unchanged. Timing on real GPUs is still pending.

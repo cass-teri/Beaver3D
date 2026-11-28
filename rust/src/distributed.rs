@@ -13,7 +13,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -411,7 +411,7 @@ fn on_node(
     mut next: impl FnMut() -> Option<(usize, Rect)>,
     mut complete: impl FnMut(usize, Rect, &[u8]),
 ) -> io::Result<()> {
-    let mut child = Command::new("ssh")
+    let mut child = crate::process::background_command("ssh")
         .args([
             "-T",
             "-o",

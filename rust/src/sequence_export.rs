@@ -282,12 +282,7 @@ fn command(
     destination: &Path,
 ) -> Result<Command, String> {
     let [width, height] = settings.size(source)?;
-    let mut command = Command::new(encoder);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    let mut command = crate::process::background_command(encoder);
     command
         .args([
             "-hide_banner",
