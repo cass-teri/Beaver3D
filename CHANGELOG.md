@@ -15,6 +15,21 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 - GPU ray traversal stops at fully opaque materials without opacity maps, without reading their opacity, metalness or transmission maps.
 - GPU haze lighting, ground shadows and Painted Cinema lighting no longer trace shadow rays for disabled or unlit studio lights. Naga evaluates both operands of `&&` and `||`, so these tests now use nested branches.
 
+### Plugins
+- Add a plugin system. **Plugins** in the top bar turns each built-in plugin on or off; an enabled plugin adds a dockable panel, can poll background work every frame and draw over the 3D view. Its on/off state, settings and panel placement persist in preferences.
+- Add the **Auto Retopology** plugin. It rebuilds the selected model as all quads or even triangles at a target face count, in the background with progress and cancel. Sharp creases, open borders, material borders and UV seams are kept, UVs, second UV sets and vertex colors are transferred, and normals are rebuilt with sharp edges split. The result replaces the model in place with a hidden-line wireframe overlay, exports to OBJ with real quads, and can be reverted to the original.
+- Auto Retopology 1.1:
+  - **Guide edge loops**: quads follow a cross field aligned to borders, creases, material borders and UV seams and, with **Follow curvature**, to the surface's principal curvature, so loops wrap around forms instead of wandering. Irregular vertices gather where the shape needs them; surfaces the field cannot follow fall back to free pairing with a note.
+  - **Adaptive density** puts smaller faces on tightly curved detail and larger ones on flat areas while keeping the face count near the target.
+  - **Symmetry X / Y / Z** mirrors the topology across the model's own axis (through its origin or centre, whichever fits better), welds the seam, and fits the mirrored half to the real surface with its own UVs and materials.
+  - Animated models can be rebuilt: the rebuilt surface is bound to the original, so timeline scrubbing, playback and sequence renders follow every pose.
+  - Image layers can be rebuilt, and their viewport drawing stays fast with many faces.
+  - The original model and the rebuilt quads are saved in `.beaver` projects, so **Revert**, **Export OBJ…** and the wireframe still work after reopening a project or appending it to another.
+  - Creases shorter than a few output faces, and crease webs caused by surface noise, no longer pin dense geometry.
+  - **Show wireframe** sits at the top of the panel and works before a rebuild too, drawing the model's own mesh (split quads as quads) so the starting topology can be compared. Meshes of any size are drawn; large ones are prepared and drawn in the background.
+- Plugins can read and change render settings, the camera and the key light direction, edit OpenPBR material inputs, and start or cancel final renders at another width or sample count through `Host`.
+- Render regions are stored in output-resolution pixels and scale with renders of another size.
+
 ### OBJ and FBX import
 
 - FBX import: **Import scene** and **Append model** read binary and ASCII FBX 7.x files, with model hierarchies, pivots and geometric transforms, unit and axis conversion to meters and Y up, two UV sets, per-polygon materials, Phong/Lambert and common 3ds Max/Maya PBR material values, and embedded or external textures.

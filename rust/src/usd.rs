@@ -644,6 +644,7 @@ pub(crate) fn load_snapshot(
         } else {
             fs::read(dir.join("Source.usdz")).ok().map(Arc::new)
         },
+        rebuilt: Vec::new(),
     };
     if geometry {
         doc.validate()?;

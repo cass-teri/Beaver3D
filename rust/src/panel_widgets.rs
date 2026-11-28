@@ -6,6 +6,7 @@ pub(crate) const SCENE: Color32 = Color32::from_rgb(112, 143, 175);
 pub(crate) const LIGHTING: Color32 = Color32::from_rgb(163, 150, 107);
 pub(crate) const MATERIAL: Color32 = Color32::from_rgb(151, 131, 169);
 pub(crate) const OUTPUT: Color32 = Color32::from_rgb(108, 153, 153);
+pub(crate) const PLUGIN: Color32 = Color32::from_rgb(150, 140, 112);
 pub(crate) const REMOVE: Color32 = Color32::from_rgb(167, 120, 129);
 pub(crate) const CANCEL: Color32 = Color32::from_rgb(170, 108, 102);
 

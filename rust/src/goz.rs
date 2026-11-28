@@ -284,6 +284,7 @@ fn read(path: &Path) -> Result<(Document, Vec<String>), String> {
         usd: None,
         animations: Vec::new(),
         usd_source: None,
+        rebuilt: Vec::new(),
     };
     document.validate()?;
     Ok((document, warnings))

@@ -83,6 +83,15 @@ impl Document {
                 material["beaverModel"] = json!(remap[&model.id]);
             }
         }
+        // Rebuilt models keep their originals; their slots are model-relative.
+        incoming.rebuilt.retain_mut(|record| {
+            let Some(model) = remap.get(&record.model) else {
+                return false;
+            };
+            record.model = model.id;
+            record.placement.id = model.id;
+            true
+        });
         models::ensure(self);
         let offset = self.materials.len();
         for animation in &mut incoming.animations {
@@ -97,6 +106,7 @@ impl Document {
         self.materials.extend(incoming.materials);
         self.triangles.extend(incoming.triangles);
         self.framing_bounds = Some(bounds);
+        self.rebuilt.extend(incoming.rebuilt);
         self.appended_models.push(incoming.name);
         self.appended_models.extend(incoming.appended_models);
         Ok(())

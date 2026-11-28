@@ -1,8 +1,8 @@
 use super::*;
 use panel_icons::Icon;
+use plugins::PluginId;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Panel {
     Asset,
     Scene,
@@ -14,6 +14,56 @@ pub(crate) enum Panel {
     Output,
     SequenceExport,
     Presets,
+    /// Shown only while the plugin is enabled.
+    Plugin(PluginId),
+}
+
+const PLUGIN_PREFIX: &str = "plugin:";
+
+/// Panels persist as strings: built-ins by snake_case name, plugins as
+/// `plugin:<id>`. Layouts saved before plugins existed load unchanged.
+impl Panel {
+    fn key(self) -> String {
+        match self {
+            Self::Asset => "asset".into(),
+            Self::Scene => "scene".into(),
+            Self::Project => "project".into(),
+            Self::Camera => "camera".into(),
+            Self::Lighting => "lighting".into(),
+            Self::Material => "material".into(),
+            Self::Renderer => "renderer".into(),
+            Self::Output => "output".into(),
+            Self::SequenceExport => "sequence_export".into(),
+            Self::Presets => "presets".into(),
+            Self::Plugin(id) => format!("{PLUGIN_PREFIX}{}", id.as_str()),
+        }
+    }
+
+    fn parse(key: &str) -> Option<Self> {
+        if let Some(id) = key.strip_prefix(PLUGIN_PREFIX) {
+            return PluginId::parse(id).map(Self::Plugin);
+        }
+        Self::ALL.into_iter().find(|panel| panel.key() == key)
+    }
+}
+
+impl serde::Serialize for Panel {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.key())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Panel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        Self::parse(&key).ok_or_else(|| serde::de::Error::custom(format!("unknown panel {key}")))
+    }
+}
+
+/// Drop panels this build does not know, such as removed plugins.
+fn known_panels<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Panel>, D::Error> {
+    let keys = <Vec<String> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(keys.iter().filter_map(|key| Panel::parse(key)).collect())
 }
 
 impl Panel {
@@ -32,6 +82,7 @@ impl Panel {
 
     fn title(self) -> &'static str {
         match self {
+            Self::Plugin(id) => id.manifest().name,
             Self::Asset => "Asset",
             Self::Scene => "Scene",
             Self::Project => "Project",
@@ -47,6 +98,7 @@ impl Panel {
 
     fn icon(self) -> Icon {
         match self {
+            Self::Plugin(id) => id.manifest().icon,
             Self::Asset => Icon::Asset,
             Self::Scene => Icon::Scene,
             Self::Project => Icon::Project,
@@ -77,7 +129,9 @@ enum Side {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct PanelLayout {
+    #[serde(deserialize_with = "known_panels")]
     left: Vec<Panel>,
+    #[serde(deserialize_with = "known_panels")]
     right: Vec<Panel>,
     #[serde(skip)]
     floating: Vec<Panel>,
@@ -106,14 +160,58 @@ impl PanelLayout {
             .cloned()
             .and_then(|value| serde_json::from_value::<Self>(value).ok())
             .map(Self::migrate)
+            .map(Self::dedupe_plugins)
             .filter(|layout| {
-                let panels = layout.left.iter().chain(&layout.right);
+                let panels = layout
+                    .left
+                    .iter()
+                    .chain(&layout.right)
+                    .filter(|panel| !matches!(panel, Panel::Plugin(_)));
                 panels.clone().count() == Panel::ALL.len()
                     && Panel::ALL
                         .iter()
                         .all(|panel| panels.clone().any(|item| item == panel))
             })
             .unwrap_or_default()
+    }
+
+    fn dedupe_plugins(mut self) -> Self {
+        let mut seen = Vec::new();
+        for panels in [&mut self.left, &mut self.right] {
+            panels.retain(|&panel| {
+                !matches!(panel, Panel::Plugin(_)) || {
+                    let first = !seen.contains(&panel);
+                    seen.push(panel);
+                    first
+                }
+            });
+        }
+        self
+    }
+
+    pub(crate) fn contains(&self, panel: Panel) -> bool {
+        self.left.contains(&panel) || self.right.contains(&panel) || self.floating.contains(&panel)
+    }
+
+    /// Give each enabled plugin a panel, docked at the top of its default side
+    /// the first time so it is in view. Disabled plugins keep their place so
+    /// it is restored later. Returns true when the layout changed.
+    pub(crate) fn add_plugin_panels(&mut self, enabled: impl Iterator<Item = PluginId>) -> bool {
+        let mut changed = false;
+        for id in enabled {
+            let panel = Panel::Plugin(id);
+            if !self.contains(panel) {
+                let side = panel.default_side();
+                let top = match side {
+                    Side::Left => self.left.first(),
+                    Side::Right => self.right.first(),
+                }
+                .copied();
+                self.dock(panel, side, top);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn migrate(mut self) -> Self {
@@ -158,7 +256,7 @@ impl PanelLayout {
         panels.insert(index, panel);
     }
 
-    fn saved(&self) -> Value {
+    pub(crate) fn saved(&self) -> Value {
         let mut saved = Self {
             left: self.left.clone(),
             right: self.right.clone(),
@@ -185,11 +283,20 @@ impl BeaverApp {
 
     pub(crate) fn panels_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(panel_icons::Icon::Menu.symbol(), |ui| {
-            for panel in Panel::ALL {
+            let plugin_panels: Vec<Panel> = self
+                .plugins
+                .ids()
+                .filter(|&id| self.plugins.is_enabled(id))
+                .map(Panel::Plugin)
+                .collect();
+            for panel in Panel::ALL.into_iter().chain(plugin_panels) {
                 ui.menu_button(panel.title(), |ui| self.panel_actions(ui, panel));
             }
             if ui.button("Reset layout").clicked() {
                 self.panel_layout = PanelLayout::default();
+                self.panel_layout.add_plugin_panels(
+                    self.plugins.ids().filter(|&id| self.plugins.is_enabled(id)),
+                );
                 self.remember_preference("panelLayout", self.panel_layout.saved());
                 ui.close();
             }
@@ -212,10 +319,11 @@ impl BeaverApp {
     }
 
     pub(crate) fn panel_docks(&mut self, ctx: &egui::Context) {
-        for (side, panels, width) in [
+        for (side, mut panels, width) in [
             (Side::Left, self.panel_layout.left.clone(), 242.),
             (Side::Right, self.panel_layout.right.clone(), 300.),
         ] {
+            panels.retain(|&panel| self.panel_visible(panel));
             let dragging = egui::DragAndDrop::has_payload_of_type::<Panel>(ctx);
             if panels.is_empty() && !dragging {
                 continue;
@@ -251,6 +359,9 @@ impl BeaverApp {
                 });
         }
         for panel in self.panel_layout.floating.clone() {
+            if !self.panel_visible(panel) {
+                continue;
+            }
             let open = ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of(("floating-panel", panel)),
                 egui::ViewportBuilder::default()
@@ -275,6 +386,13 @@ impl BeaverApp {
             if !open && self.panel_layout.floating.contains(&panel) {
                 self.dock_panel(panel, panel.default_side(), None);
             }
+        }
+    }
+
+    pub(crate) fn panel_visible(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Plugin(id) => self.plugins.is_enabled(id),
+            _ => true,
         }
     }
 
@@ -349,6 +467,7 @@ impl BeaverApp {
             Panel::Output => self.output_panel(ui),
             Panel::SequenceExport => self.sequence_export_panel(ui),
             Panel::Presets => self.studio_preset_menu(ui),
+            Panel::Plugin(id) => self.plugin_panel(ui, id),
         }
     }
 }
@@ -361,6 +480,7 @@ impl Panel {
             Self::Lighting => controls::LIGHTING,
             Self::Material => controls::MATERIAL,
             Self::Renderer | Self::Output | Self::SequenceExport => controls::OUTPUT,
+            Self::Plugin(_) => controls::PLUGIN,
         }
     }
 }
@@ -429,6 +549,39 @@ mod tests {
         let migrated = layout.migrate();
         assert_eq!(migrated.left, PanelLayout::default().left);
         assert_eq!(migrated.right, right);
+    }
+
+    #[test]
+    fn plugin_panels_persist_and_unknown_panels_are_ignored() {
+        let id = plugins::PluginId::parse(plugins::retopology::MANIFEST.id).unwrap();
+        let mut layout = PanelLayout::default();
+        assert!(layout.add_plugin_panels([id].into_iter()));
+        assert!(!layout.add_plugin_panels([id].into_iter()));
+        assert_eq!(layout.right.first(), Some(&Panel::Plugin(id)));
+        layout.dock(Panel::Plugin(id), Side::Left, Some(Panel::Scene));
+        let saved = layout.saved();
+        assert!(
+            saved["left"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("plugin:auto_retopology"))
+        );
+        let mut stored = saved.clone();
+        stored["right"].as_array_mut().unwrap().extend([
+            json!("plugin:removed_plugin"),
+            json!("plugin:auto_retopology"),
+        ]);
+        let mut preferences = preferences::Preferences::default();
+        preferences.set("panelLayout", stored).ok();
+        let loaded = PanelLayout::load(&preferences);
+        assert_eq!(loaded.left, layout.left);
+        assert_eq!(loaded.right, layout.right);
+        // Layouts written before plugins existed still load as saved.
+        let mut legacy = PanelLayout::default();
+        legacy.dock(Panel::Output, Side::Left, None);
+        let mut preferences = preferences::Preferences::default();
+        preferences.set("panelLayout", legacy.saved()).ok();
+        assert_eq!(PanelLayout::load(&preferences).left, legacy.left);
     }
 
     #[test]

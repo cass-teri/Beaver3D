@@ -180,7 +180,7 @@ impl BeaverApp {
         }
     }
 
-    fn timeline_busy(&self) -> bool {
+    pub(crate) fn timeline_busy(&self) -> bool {
         self.timeline
             .tracks
             .iter()

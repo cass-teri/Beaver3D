@@ -69,6 +69,18 @@ const KERNELS: [(&str, &str); 5] = [
     ("info", "Info Channel (CPU)"),
 ];
 
+/// Smallest and largest final-render widths. Plugins may render below the
+/// Output panel's 256 px minimum for quick checks.
+const MIN_OVERRIDE_WIDTH: usize = 64;
+const MAX_OUTPUT_WIDTH: usize = 4096;
+
+/// Replaces the Output width or sample count for one render.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RenderOverride {
+    pub(crate) width: Option<usize>,
+    pub(crate) samples: Option<u32>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
     Preview,
@@ -968,6 +980,14 @@ impl BeaverApp {
             usd: self.doc.usd.clone(),
             animations: self.doc.animations.clone(),
             usd_source: None,
+            // Sequence renders pose rebuilt animated models frame by frame.
+            rebuilt: self
+                .doc
+                .rebuilt
+                .iter()
+                .filter(|r| r.is_animated())
+                .cloned()
+                .collect(),
         };
         let mut options = self.output_options();
         if kernel == "info" {
@@ -1171,6 +1191,7 @@ impl BeaverApp {
         if job.finished() {
             let job = self.output_job.take().unwrap();
             self.output_cancelling = false;
+            self.output_progress = None;
             match (job.outcome(), job.take_final_image()) {
                 (Some(Outcome::Complete), Some(image)) => {
                     self.update_render_preview(ctx, render_job::export_preview(&image));
@@ -1202,21 +1223,40 @@ impl BeaverApp {
                 }
             }
         } else if let Some(image) = job.take_image() {
+            self.output_progress = Some(image.raw.clone());
             self.update_render_preview(ctx, image.raw);
         }
     }
 
     pub(crate) fn output_size(&self) -> [usize; 2] {
-        let width = self.number("resolution", 2048.).clamp(256., 4096.) as usize;
+        let width = self
+            .number("resolution", 2048.)
+            .clamp(256., MAX_OUTPUT_WIDTH as f32) as usize;
         [
             width,
             (width as f32 / self.output_aspect()).round().max(1.) as usize,
         ]
     }
 
+    /// The render region for an image of `size`. Regions are stored in
+    /// output-resolution pixels and scaled for renders of another size.
     pub(crate) fn output_region(&self, size: [usize; 2]) -> Option<denoise::Rect> {
         let [x, y, width, height] =
             serde_json::from_value::<[usize; 4]>(self.settings["rustFinalRegion"].clone()).ok()?;
+        let full = self.output_size();
+        let scale = |value: usize, axis: usize| {
+            if size[axis] == full[axis] {
+                value
+            } else {
+                value * size[axis] / full[axis].max(1)
+            }
+        };
+        let (x, y, width, height) = (
+            scale(x, 0),
+            scale(y, 1),
+            scale(width, 0).max(1),
+            scale(height, 1).max(1),
+        );
         let x = x.min(size[0] - 1);
         let y = y.min(size[1] - 1);
         Some(denoise::Rect {
@@ -1326,19 +1366,48 @@ impl BeaverApp {
     }
 
     pub(crate) fn begin_render(&mut self, ctx: &egui::Context) {
-        if self.output_job.is_some() || self.import_in_progress() {
-            return;
+        let _ = self.start_render(ctx, None);
+    }
+
+    /// Start a final render. `overrides` (from a plugin) replaces the output
+    /// width or sample count for this render only; every other Output setting
+    /// applies. Returns why the render did not start. Without overrides, a
+    /// render requested while an animation frame loads starts once it is ready.
+    pub(crate) fn start_render(
+        &mut self,
+        ctx: &egui::Context,
+        overrides: Option<RenderOverride>,
+    ) -> Result<(), String> {
+        if self.output_job.is_some() {
+            return Err("A render is already running.".into());
+        }
+        if self.import_in_progress() {
+            return Err("Wait for the scene import to finish.".into());
+        }
+        if overrides.is_some() && self.timeline_busy() {
+            return Err("An animation frame is still loading; try again in a moment.".into());
         }
         if !self.prepare_animation_still_render() {
-            return;
+            return Err("The render starts when the animation frame is ready.".into());
         }
+        let overrides = overrides.unwrap_or_default();
         self.pause_animation();
         self.show_render = true;
         self.output_image = None;
         self.output_alpha = None;
         self.output_linear = None;
         self.output_texture = None;
-        let [width, height] = self.output_size();
+        self.output_progress = None;
+        let [width, height] = match overrides.width {
+            Some(width) => {
+                let width = width.clamp(MIN_OVERRIDE_WIDTH, MAX_OUTPUT_WIDTH);
+                [
+                    width,
+                    (width as f32 / self.output_aspect()).round().max(1.) as usize,
+                ]
+            }
+            None => self.output_size(),
+        };
         let upsample =
             self.settings["rustAiUpsample"] == true && self.kernel_for(Target::Final) != "info";
         if upsample
@@ -1361,9 +1430,13 @@ impl BeaverApp {
             || self.camera_optics().requires_cpu()
             || self.options().post_process.halo([width, height]) > 0
         {
-            let samples = self
-                .number("pathTraceSamples", 64.)
-                .clamp(1., MAX_SAMPLES as f32) as u32;
+            let samples = overrides.samples.map_or_else(
+                || {
+                    self.number("pathTraceSamples", 64.)
+                        .clamp(1., MAX_SAMPLES as f32) as u32
+                },
+                |samples| samples.clamp(1, MAX_SAMPLES),
+            );
             let request = self.trace_request([width, height], samples, true);
             self.output_job = Some(if upsample {
                 RenderJob::start_upscaled(request, ctx.clone())
@@ -1397,6 +1470,7 @@ impl BeaverApp {
             self.output_image = Some(image);
             self.status = format!("Render complete ({width} × {height})");
         }
+        Ok(())
     }
     pub(crate) fn draw_render_preview(&self, ui: &egui::Ui, pane: egui::Rect) {
         let painter = ui.painter().with_clip_rect(pane);

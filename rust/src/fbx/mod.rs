@@ -666,6 +666,7 @@ fn convert(
                 usd_source: None,
                 framing_bounds: None,
                 appended_models: Vec::new(),
+                rebuilt: Vec::new(),
             }
         } else {
             document(name, materials, triangles, "FBX")?

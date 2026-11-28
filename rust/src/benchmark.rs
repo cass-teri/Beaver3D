@@ -61,6 +61,7 @@ pub fn run(target: usize) -> Result<(), String> {
         usd: None,
         animations: Vec::new(),
         usd_source: None,
+        rebuilt: Vec::new(),
     };
     doc.validate()?;
     let generation_ms = start.elapsed().as_secs_f64() * 1000.;

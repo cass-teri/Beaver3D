@@ -850,3 +850,100 @@ position stays unchanged. Escape restores the entire transform from the start of
 the drag. Positions, rotations and scales persist with the project. Non-uniform
 scale updates normals with the inverse-transpose transform; UVs and material
 bindings are retained. Transformed geometry is used by preview and export.
+
+## Plugins
+
+**Plugins** in the top bar lists the plugins built into Beaver3D. Tick one to
+turn it on: it adds its own panel to the right dock, which can be moved, floated
+and reordered like any other panel. Untick it to hide the panel and stop its
+background work. The on/off state, each plugin's settings and its panel position
+are kept in preferences, so they return in the next session.
+
+### Auto Retopology
+
+Rebuilds a model as an evenly spaced, cleanly flowing mesh — useful for heavy
+sculpts, scans and messy CAD tessellation. Turn on **Plugins → Auto Retopology**,
+select a model in Scene Collection (or pick it in the panel), choose the output and
+press **Retopologize**. The work runs in the background with progress and
+**Cancel**; the rest of the app stays responsive.
+
+- **Quads** produces an all-quad mesh; **Triangles** produces near-equilateral
+  triangles. **Target quads / triangles** sets the approximate face count.
+- **Guide edge loops** (quads) lays the quads on a field that runs along open
+  borders, creases, material borders and UV seams and turns with the surface,
+  so loops wrap around cylinders, limbs and rims the way hand-made topology
+  does. **Follow curvature** sets how strongly loops follow the directions in
+  which the surface bends most and least; at 0 they only follow borders and
+  creases. Irregular vertices gather where the shape needs them (such as the
+  eight corners of a cube-like form) instead of being scattered. If the surface
+  is too irregular for the field (for example heavily non-manifold), the plugin
+  falls back to pairing triangles freely and says so.
+- **Adaptive density** packs smaller faces into tightly curved detail and uses
+  larger ones on flat areas; 0 keeps every face the same size. Curvature is
+  measured on the rebuilt surface at the output scale, so surface noise does not
+  drive it, and the total stays near the target.
+- **Symmetry X / Y / Z** mirrors the topology across the model's own axis. The
+  plane goes through the model's import origin or the centre of its bounds,
+  whichever the model is more symmetric about. One half is rebuilt and mirrored
+  with a shared seam, then the mirrored half is fitted to the real surface on
+  its side and takes that side's UVs and materials, so slightly asymmetric
+  models keep their shape. A model that does not reach across the plane is
+  reported instead of rebuilt.
+- **Sharp edges** keeps creases sharper than **Crease angle** as edge loops, with
+  their corners pinned. Normals are smoothed across everything else. Creases
+  shorter than a few output faces are ignored, and if the creases form a
+  noise-like web (a scan or rough sculpt) they are ignored altogether with a
+  note in the panel.
+- **UV seams** keeps texture seams so UVs, second UV sets and vertex colors are
+  transferred exactly. Turn it off for smoother flow on untextured sculpts.
+- Open borders and material borders are always kept, and every new face keeps the
+  material slot it came from.
+- **Smoothing passes** and **Smoothing strength** control how much the new
+  vertices are relaxed along the surface. Every pass projects them back onto the
+  original, so the shape does not shrink.
+
+Animated (FBX or Blender) models can be rebuilt too. Each rebuilt vertex is bound
+to the spot of the original surface it was built on, so scrubbing the timeline,
+playback and sequence renders carry every pose onto the rebuilt surface; normals
+are rebuilt per pose with the same sharp edges. If an animation later stops
+matching the binding (for example a part that is hidden on some frames), those
+frames show the original model. Models driven by more than one animation track
+cannot be rebuilt. Image layers can be rebuilt as well; the result is an evenly
+divided card with the image and its cut-out unchanged.
+
+The result replaces the model's triangles in place, keeping its material slots,
+transform and Scene Collection entry, and is drawn as a hidden-line wireframe over
+the 3D view (**Show wireframe**). Before a rebuild the same checkbox draws the
+model's own mesh, with triangle pairs that came from split quads shown as quads,
+so the starting topology can be compared. Meshes of any size are drawn; large ones
+are prepared and drawn in the background and appear when ready after the view
+changes. **Export OBJ…** saves it with its real quads,
+UVs, normals and material groups, in its current pose. **Revert** restores the
+original model, even after the model has been moved and after the project has
+been saved, closed and opened again: the original and the rebuilt quads are
+stored in the `.beaver` project (compressed). Running again always starts from
+the original, so settings can be tuned without compounding the result. Appended
+projects keep their rebuilt models' originals.
+
+The triangle stage is a feature-preserving remesher (edge split, collapse and
+valence-driven flips, then tangential relaxation and projection) after Botsch and
+Kobbelt, driven by a sizing field. Guided quads follow Jakob et al., "Instant
+Field-Aligned Meshes": a 4-way cross field and a position field are solved on a
+hierarchy of the dense remesh, vertices sharing a lattice point are merged, and
+triangle pairs forming one lattice square become quads before a Catmull–Clark
+style split makes everything quads.
+
+### Writing a plugin
+
+Plugins are Rust types compiled into the app; Rust has no stable ABI for loading
+libraries at run time. Implement `plugins::Plugin` in a module under
+`rust/src/plugins/`, give it a `Manifest` with a permanent `id`, and add it to
+`BUILTIN` in `rust/src/plugins/mod.rs`. A plugin draws its panel, receives an
+update every frame for polling background work, may draw a viewport overlay
+through `ViewportView`, and changes the scene only through `Host`, which handles
+redraws, unsaved state and import guards. `Host` also lends the render settings
+(`update_settings`, which keeps the studio rig in step), the camera, material
+inputs, and the final render: `request_render` starts one after the call, at
+another width or sample count if asked, and `render_view` reports its progress,
+images and outcome. `Plugin::settings` is persisted automatically when it
+changes.

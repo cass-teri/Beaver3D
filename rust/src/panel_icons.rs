@@ -21,6 +21,7 @@ pub(crate) enum Icon {
     ZoomIn,
     ZoomOut,
     FitWidth,
+    Retopology,
 }
 
 impl Icon {
@@ -44,6 +45,7 @@ impl Icon {
             Self::ZoomIn => "\u{eb56}",
             Self::ZoomOut => "\u{eb57}",
             Self::FitWidth => "\u{eb59}",
+            Self::Retopology => "\u{efc9}",
         }
     }
 

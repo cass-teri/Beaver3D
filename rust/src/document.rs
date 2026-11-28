@@ -82,6 +82,10 @@ pub struct Document {
     pub usd: Option<Value>,
     #[serde(skip)]
     pub usd_source: Option<std::sync::Arc<Vec<u8>>>,
+    /// Models rebuilt by tools such as Auto Retopology, with the geometry
+    /// they replaced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) rebuilt: Vec<crate::rebuilt::Rebuilt>,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct EnvironmentFile {
@@ -166,6 +170,7 @@ impl Document {
             }
         }
         self.materials.remove(index);
+        crate::rebuilt::prune(self);
     }
 
     pub fn glass_frosting(&self, material: &Value) -> f32 {
@@ -283,6 +288,7 @@ impl Document {
             usd_source: None,
             framing_bounds: None,
             appended_models: Vec::new(),
+            rebuilt: Vec::new(),
         }
     }
     pub fn load(path: &Path) -> Result<(Self, Value), String> {

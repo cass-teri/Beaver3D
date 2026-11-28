@@ -70,6 +70,7 @@ impl BeaverApp {
                         ui.separator();
                         self.studio_preset_menu(ui);
                     });
+                    ui.menu_button("Plugins", |ui| self.plugins_menu(ui));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(

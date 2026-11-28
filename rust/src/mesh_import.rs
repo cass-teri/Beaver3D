@@ -759,6 +759,7 @@ pub(crate) fn document(
         usd: None,
         animations: Vec::new(),
         usd_source: None,
+        rebuilt: Vec::new(),
     };
     document.validate()?;
     Ok(document)

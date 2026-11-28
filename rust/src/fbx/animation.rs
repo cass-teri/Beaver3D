@@ -590,17 +590,7 @@ impl Document {
         if triangles.iter().any(|t| !slots.contains(&t.material)) {
             return Err("FBX pose contains an invalid material slot".into());
         }
-        for triangle in &mut triangles {
-            if let Some(model) = crate::models::read(&self.materials[triangle.material]) {
-                triangle.positions = triangle.positions.map(|p| model.transform_point(p));
-                triangle.normals = triangle.normals.map(|n| {
-                    unit(crate::models::rotate_vector(
-                        std::array::from_fn(|i| n[i] / model.scale[i]),
-                        model.rotation,
-                    ))
-                });
-            }
-        }
+        self.pose_to_world(&mut triangles);
         if triangles.iter().any(|t| {
             t.positions
                 .iter()
@@ -613,12 +603,29 @@ impl Document {
             return Err("FBX animation produced non-finite geometry".into());
         }
         let bounds = self.bounds();
-        self.triangles.retain(|t| !slots.contains(&t.material));
+        // Rebuilt models carry the pose onto their rebuilt surface.
+        let (triangles, replaced) = crate::rebuilt::pose(self, &slots, triangles);
+        self.triangles.retain(|t| !replaced.contains(&t.material));
         self.triangles.extend(triangles);
         self.framing_bounds = Some(bounds);
         self.animations[index].take = take;
         self.animations[index].frame = frame.clamp(start, end);
         Ok(())
+    }
+
+    /// Place evaluated pose triangles with their models' transforms.
+    pub(crate) fn pose_to_world(&self, triangles: &mut [Triangle]) {
+        for triangle in triangles {
+            if let Some(model) = crate::models::read(&self.materials[triangle.material]) {
+                triangle.positions = triangle.positions.map(|p| model.transform_point(p));
+                triangle.normals = triangle.normals.map(|n| {
+                    unit(crate::models::rotate_vector(
+                        std::array::from_fn(|i| n[i] / model.scale[i]),
+                        model.rotation,
+                    ))
+                });
+            }
+        }
     }
 
     pub(crate) fn evaluate_fbx_frame(

@@ -237,74 +237,152 @@ pub(crate) fn raster_layers(
         return;
     }
     let mut fragments = Vec::with_capacity(layers.len());
-    let mut row = Vec::with_capacity(layers.len());
-    for y in layers.iter().map(|t| t.rect[1]).min().unwrap_or(0)
-        ..layers.iter().map(|t| t.rect[3]).max().unwrap_or(0)
-    {
-        row.clear();
-        row.extend(layers.iter().filter(|t| y >= t.rect[1] && y < t.rect[3]));
-        let left = row.iter().map(|t| t.rect[0]).min().unwrap_or(0);
-        let right = row.iter().map(|t| t.rect[2]).max().unwrap_or(0);
-        for x in left..right {
-            fragments.clear();
-            let index = y * width + x;
-            let point = [x as f32 + 0.5, y as f32 + 0.5];
-            for layer in &row {
-                if x < layer.rect[0] || x >= layer.rect[2] {
-                    continue;
+    let rects: Vec<[usize; 4]> = layers.iter().map(|t| t.rect).collect();
+    covering(&rects, |x, y, covered| {
+        fragments.clear();
+        let index = y * width + x;
+        let point = [x as f32 + 0.5, y as f32 + 0.5];
+        for layer in covered.iter().map(|&i| &layers[i]) {
+            let [a, b, c] = layer.screen;
+            let area = edge(a, b, c);
+            let mut bary = [
+                edge(b, c, point) / area,
+                edge(c, a, point) / area,
+                edge(a, b, point) / area,
+            ];
+            if bary.iter().any(|v| *v < 0.) {
+                continue;
+            }
+            if !options.ortho {
+                for (w, z) in bary.iter_mut().zip(layer.depth) {
+                    *w /= z;
                 }
-                let [a, b, c] = layer.screen;
-                let area = edge(a, b, c);
-                let mut bary = [
-                    edge(b, c, point) / area,
-                    edge(c, a, point) / area,
-                    edge(a, b, point) / area,
-                ];
-                if bary.iter().any(|v| *v < 0.) {
-                    continue;
-                }
-                if !options.ortho {
-                    for (w, z) in bary.iter_mut().zip(layer.depth) {
-                        *w /= z;
-                    }
-                    let sum = bary.iter().sum::<f32>();
-                    bary = bary.map(|w| w / sum);
-                }
-                let depth = dot(bary, layer.depth);
-                if depth >= opaque_depth[index] {
-                    continue;
-                }
-                let uv =
-                    std::array::from_fn(|axis| (0..3).map(|i| bary[i] * layer.uv[i][axis]).sum());
-                let alpha = layer.strength
-                    * layer
-                        .opacity
-                        .map_or(1., |map| map.sample(uv, uv)[0])
-                        .clamp(0., 1.);
-                if alpha <= 0. {
-                    continue;
-                }
-                let texel = layer.color.map_or([1.; 3], |map| map.sample(uv, uv));
-                let weight = (layer.base_weight
-                    * layer.weight.map_or(1., |map| map.sample(uv, uv)[0]))
+                let sum = bary.iter().sum::<f32>();
+                bary = bary.map(|w| w / sum);
+            }
+            let depth = dot(bary, layer.depth);
+            if depth >= opaque_depth[index] {
+                continue;
+            }
+            let uv = std::array::from_fn(|axis| (0..3).map(|i| bary[i] * layer.uv[i][axis]).sum());
+            let alpha = layer.strength
+                * layer
+                    .opacity
+                    .map_or(1., |map| map.sample(uv, uv)[0])
+                    .clamp(0., 1.);
+            if alpha <= 0. {
+                continue;
+            }
+            let texel = layer.color.map_or([1.; 3], |map| map.sample(uv, uv));
+            let weight = (layer.base_weight * layer.weight.map_or(1., |map| map.sample(uv, uv)[0]))
                 .clamp(0., 1.);
-                let color: V3 =
-                    std::array::from_fn(|i| (layer.tint[i] * texel[i] * weight).clamp(0., 1.));
-                fragments.push((depth, layer.material, color, alpha));
-            }
-            fragments.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            // Both triangles of a card can own the pixel on their shared edge.
-            fragments.dedup_by_key(|fragment| fragment.1);
-            for &(_, _, [r, g, b], alpha) in &fragments {
-                blend(index, [r, g, b, alpha]);
-            }
+            let color: V3 =
+                std::array::from_fn(|i| (layer.tint[i] * texel[i] * weight).clamp(0., 1.));
+            fragments.push((depth, layer.material, color, alpha));
         }
+        fragments.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // Neighbouring triangles of a layer can both own a pixel on their
+        // shared edge.
+        fragments.dedup_by_key(|fragment| fragment.1);
+        for &(_, _, [r, g, b], alpha) in &fragments {
+            blend(index, [r, g, b, alpha]);
+        }
+    });
+}
+
+/// Visit every pixel covered by at least one rectangle `[x0, y0, x1, y1)`
+/// (non-empty), with the indices of the rectangles covering it. Rows and
+/// columns are swept, so the cost follows overlap rather than the number of
+/// rectangles: an image layer rebuilt into thousands of faces stays fast.
+fn covering(rects: &[[usize; 4]], mut visit: impl FnMut(usize, usize, &[usize])) {
+    let mut by_top: Vec<usize> = (0..rects.len()).collect();
+    by_top.sort_unstable_by_key(|&i| rects[i][1]);
+    let bottom = rects.iter().map(|r| r[3]).max().unwrap_or(0);
+    let (mut next, mut rows, mut row, mut active) = (0, Vec::new(), Vec::new(), Vec::new());
+    let mut y = by_top.first().map_or(bottom, |&i| rects[i][1]);
+    while y < bottom {
+        rows.retain(|&i: &usize| rects[i][3] > y);
+        while next < by_top.len() && rects[by_top[next]][1] <= y {
+            rows.push(by_top[next]);
+            next += 1;
+        }
+        if rows.is_empty() {
+            match by_top.get(next) {
+                Some(&i) => y = rects[i][1],
+                None => break,
+            }
+            continue;
+        }
+        row.clear();
+        row.extend_from_slice(&rows);
+        row.sort_unstable_by_key(|&i| rects[i][0]);
+        let right = row.iter().map(|&i| rects[i][2]).max().unwrap_or(0);
+        let mut cursor = 0;
+        active.clear();
+        let mut x = rects[row[0]][0];
+        while x < right {
+            active.retain(|&i: &usize| rects[i][2] > x);
+            while cursor < row.len() && rects[row[cursor]][0] <= x {
+                active.push(row[cursor]);
+                cursor += 1;
+            }
+            if active.is_empty() {
+                match row.get(cursor) {
+                    Some(&i) => x = rects[i][0],
+                    None => break,
+                }
+                continue;
+            }
+            visit(x, y, &active);
+            x += 1;
+        }
+        y += 1;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covering_visits_exactly_the_covered_pixels() {
+        let mut seed = 11_u32;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let rects: Vec<[usize; 4]> = (0..60)
+            .map(|_| {
+                let (x, y) = (random(50), random(50));
+                [x, y, x + 1 + random(12), y + 1 + random(12)]
+            })
+            .collect();
+        let mut seen = Vec::new();
+        covering(&rects, |x, y, covered| {
+            let mut covered = covered.to_vec();
+            covered.sort_unstable();
+            seen.push((x, y, covered));
+        });
+        let mut expected = Vec::new();
+        for y in 0..70 {
+            for x in 0..70 {
+                let covered: Vec<usize> = (0..rects.len())
+                    .filter(|&i| {
+                        let r = rects[i];
+                        (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y)
+                    })
+                    .collect();
+                if !covered.is_empty() {
+                    expected.push((x, y, covered));
+                }
+            }
+        }
+        seen.sort_unstable_by_key(|s| (s.1, s.0));
+        assert_eq!(seen, expected);
+        covering(&[], |_, _, _| panic!("nothing to cover"));
+    }
     use crate::{
         pathtrace::{Film, TraceScene},
         viewport,

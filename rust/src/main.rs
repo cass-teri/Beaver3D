@@ -29,9 +29,11 @@ mod panel_widgets;
 mod panels;
 mod pathtrace;
 mod plates;
+mod plugins;
 mod post_process;
 mod preferences;
 mod process;
+mod rebuilt;
 mod render_controls;
 mod render_job;
 mod sequence_export;
@@ -104,6 +106,7 @@ struct BeaverApp {
     show_viewport: bool,
     show_render: bool,
     panel_layout: panel_layout::PanelLayout,
+    plugins: plugins::Plugins,
     reveal_panel: Option<panel_layout::Panel>,
     search: String,
     light_angle: f32,
@@ -117,6 +120,10 @@ struct BeaverApp {
     output_image: Option<egui::ColorImage>,
     output_alpha: Option<Vec<u8>>,
     output_linear: Option<render_job::LinearImage>,
+    /// Latest progressive image of the running final render, for plugins.
+    output_progress: Option<egui::ColorImage>,
+    /// Outcome of the last render a plugin asked for, by request id.
+    plugin_render: Option<(u64, Result<(), String>)>,
     output_cancelling: bool,
     path_texture: Option<egui::TextureHandle>,
     raw_texture: Option<egui::TextureHandle>,
@@ -145,6 +152,9 @@ impl BeaverApp {
         let preferences = preferences::Preferences::load();
         let mut settings = settings();
         preferences.apply_output(&mut settings);
+        let plugins = plugins::Plugins::load(preferences.value("plugins"));
+        let mut panel_layout = panel_layout::PanelLayout::load(&preferences);
+        panel_layout.add_plugin_panels(plugins.ids().filter(|&id| plugins.is_enabled(id)));
         Self {
             timeline: Default::default(),
             wire: preferences.flag("wireframe", false),
@@ -152,7 +162,8 @@ impl BeaverApp {
             show_viewport: true,
             show_render: true,
             raw_compare: preferences.flag("rawPreview", false),
-            panel_layout: panel_layout::PanelLayout::load(&preferences),
+            panel_layout,
+            plugins,
             preferences,
             lighting_preset_name: String::new(),
             saved_view: None,
@@ -205,6 +216,8 @@ impl BeaverApp {
             output_image: None,
             output_alpha: None,
             output_linear: None,
+            output_progress: None,
+            plugin_render: None,
             output_cancelling: false,
             path_texture: None,
             raw_texture: None,
@@ -650,24 +663,7 @@ impl BeaverApp {
         let mut value = self.number(key, default);
         ui.label(RichText::new(label).size(11.).color(Color32::GRAY));
         if controls::slider(ui, egui::Slider::new(&mut value, range)).changed() {
-            self.settings[key] = json!(value);
-            if self.settings["lighting"].is_object() {
-                match key {
-                    "rimIntensity" => self.settings["lighting"]["rim"]["intensity"] = json!(value),
-                    "keyIntensity" => self.settings["lighting"]["key"]["intensity"] = json!(value),
-                    "fillIntensity" => {
-                        self.settings["lighting"]["fill"]["intensity"] = json!(value)
-                    }
-                    "environmentIntensity" => {
-                        self.settings["lighting"]["environmentIntensity"] = json!(value)
-                    }
-                    "shadowSoftness" => self.settings["lighting"]["shadowSoftness"] = json!(value),
-                    "environmentRotation" => {
-                        self.settings["lighting"]["environmentRotation"] = json!(value)
-                    }
-                    _ => (),
-                }
-            }
+            apply_setting(&mut self.settings, key, json!(value));
             self.dirty = true;
             self.unsaved = true;
         }
@@ -754,6 +750,7 @@ impl eframe::App for BeaverApp {
         self.poll_render(ctx);
         self.poll_sequence_export(ctx);
         self.poll_timeline(ctx);
+        self.update_plugins(ctx);
         if let Some(mut preview) = self.usd_job.as_ref().and_then(|job| job.take_preview()) {
             self.preferences.apply_output(&mut preview.settings);
             self.usd_backup = Some(UsdBackup {
@@ -1084,6 +1081,7 @@ impl eframe::App for BeaverApp {
                 }
                 self.draw_models(ui, rect);
                 self.draw_lights(ui, rect);
+                self.draw_plugin_overlays(ui, rect);
                 let painter = ui.painter();
                 painter.text(
                     rect.left_top() + egui::vec2(22., 23.),
@@ -1133,6 +1131,24 @@ impl eframe::App for BeaverApp {
                 );
             });
     }
+}
+/// Store one render setting. A saved studio rig (`lighting`) takes precedence
+/// over the flat intensity and environment keys when settings are read, so it
+/// is kept in step with them. `null` restores the setting's default.
+pub(crate) fn apply_setting(settings: &mut Value, key: &str, value: Value) {
+    if settings["lighting"].is_object() {
+        let rig = &mut settings["lighting"];
+        match key {
+            "keyIntensity" => rig["key"]["intensity"] = value.clone(),
+            "fillIntensity" => rig["fill"]["intensity"] = value.clone(),
+            "rimIntensity" => rig["rim"]["intensity"] = value.clone(),
+            "environmentIntensity" | "environmentRotation" | "shadowSoftness" => {
+                rig[key] = value.clone()
+            }
+            _ => (),
+        }
+    }
+    settings[key] = value;
 }
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(
