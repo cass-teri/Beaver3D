@@ -333,11 +333,19 @@ impl BeaverApp {
             if panels.is_empty() && !dragging {
                 continue;
             }
+            let id = egui::Id::new(match side {
+                Side::Left => "studio-left",
+                Side::Right => "studio-right",
+            });
+            let previous_width = egui::containers::panel::PanelState::load(ctx, id)
+                .map_or(width, |state| state.rect.width());
+            let normal_width_id = id.with("width-before-search");
             let dock = match side {
-                Side::Left => egui::SidePanel::left("studio-left"),
-                Side::Right => egui::SidePanel::right("studio-right"),
+                Side::Left => egui::SidePanel::left(id),
+                Side::Right => egui::SidePanel::right(id),
             };
-            dock.default_width(width)
+            let response = dock
+                .default_width(width)
                 .width_range(200.0..=420.0)
                 .resizable(true)
                 .show(ctx, |ui| {
@@ -345,11 +353,16 @@ impl BeaverApp {
                     let changed = crate::settings_search::search_box(ui, side, query);
                     let query = crate::settings_search::Query::new(query);
                     ui.separator();
-                    let mut scroll = egui::ScrollArea::vertical()
+                    // Non-scrolling axes grow to fit content in egui. Let wide
+                    // controls scroll instead of undoing the user's dock resize.
+                    // Search results alone may expand to reveal their controls.
+                    let mut scroll = egui::ScrollArea::new([query.is_empty(), true])
                         .auto_shrink([false, true])
                         .id_salt(side);
                     if changed {
-                        scroll = scroll.vertical_scroll_offset(0.);
+                        scroll = scroll
+                            .vertical_scroll_offset(0.)
+                            .horizontal_scroll_offset(0.);
                     }
                     scroll.show(ui, |ui| {
                         let mut found = false;
@@ -377,6 +390,29 @@ impl BeaverApp {
                         }
                     });
                 });
+            if !crate::settings_search::Query::new(&self.panel_layout.search[side as usize])
+                .is_empty()
+            {
+                ctx.data_mut(|data| {
+                    if data.get_temp::<f32>(normal_width_id).is_none() {
+                        data.insert_temp(normal_width_id, previous_width);
+                    }
+                });
+            } else if let Some(width) =
+                ctx.data_mut(|data| data.remove_temp::<f32>(normal_width_id))
+            {
+                // Search expansion is temporary. Keep each dock's normal width
+                // independent, using the same ID so the search field keeps focus.
+                let mut rect = response.response.rect;
+                match side {
+                    Side::Left => rect.max.x = rect.min.x + width,
+                    Side::Right => rect.min.x = rect.max.x - width,
+                }
+                ctx.data_mut(|data| {
+                    data.insert_persisted(id, egui::containers::panel::PanelState { rect })
+                });
+                ctx.request_repaint();
+            }
         }
         for panel in self.panel_layout.floating.clone() {
             if !self.panel_visible(panel) {
@@ -508,6 +544,76 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_docks_stay_resized_and_search_expansion_is_temporary() {
+        use egui::containers::panel::PanelState;
+        let mut app = crate::model_editor::tests::app();
+        app.panel_layout.left = vec![Panel::Camera];
+        app.panel_layout.right = vec![Panel::Output];
+        let ctx = egui::Context::default();
+        crate::panel_icons::install(&ctx);
+        let ids = [egui::Id::new("studio-left"), egui::Id::new("studio-right")];
+        // A resize stores these widths in egui's panel state. Wide controls must
+        // not overwrite them on subsequent redraws or when opening a section.
+        let resize = |side: usize, width: f32| {
+            let x = if side == 0 { 0. } else { 1400. - width };
+            let rect = egui::Rect::from_min_size(egui::pos2(x, 0.), egui::vec2(width, 1000.));
+            ctx.data_mut(|data| data.insert_persisted(ids[side], PanelState { rect }));
+        };
+        let widths = || ids.map(|id| PanelState::load(&ctx, id).unwrap().rect.width());
+        let frame = |app: &mut BeaverApp| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 1000.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.panel_docks(ctx),
+            );
+        };
+        resize(0, 205.);
+        resize(1, 215.);
+        for panel in [Panel::Camera, Panel::Output] {
+            app.reveal_panel = Some(panel);
+            for _ in 0..3 {
+                frame(&mut app);
+            }
+            assert_eq!(widths(), [205., 215.]);
+        }
+        resize(0, 200.);
+        resize(1, 210.);
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(widths(), [200., 210.]);
+
+        app.panel_layout.search[1] = "width".into();
+        frame(&mut app);
+        // Search may grow (or be resized) independently of the normal dock.
+        resize(1, 380.);
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(widths(), [200., 380.]);
+        app.panel_layout.search[0] = "focal".into();
+        frame(&mut app);
+        resize(0, 350.);
+        frame(&mut app);
+        app.panel_layout.search[1].clear();
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(widths(), [350., 210.]);
+        app.panel_layout.search[0].clear();
+        for _ in 0..3 {
+            frame(&mut app);
+        }
+        assert_eq!(widths(), [200., 210.]);
+        assert!(!app.unsaved);
+    }
 
     #[test]
     fn searches_are_independent_transient_and_follow_docked_panels() {

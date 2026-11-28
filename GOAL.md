@@ -16,6 +16,11 @@
 
 ## Settings discovery
 
+- [x] Preserve manually resized side-panel widths outside settings searches.
+  - [x] Prevent ordinary controls from widening their container; allow horizontal scrolling and temporary expansion for filtered controls, then restore each side's previous width when its search is cleared.
+  - [x] Verify narrow widths across redraws and opening sections, repeated resizing, independent simultaneous searches and restoration, without scene edits.
+  - [x] Pass all 11 focused layout/search checks, build the Windows release and refresh the stable MCP bridge. The first normal build hit the running executable lock; the alternate build and normal build both succeeded after closing the app.
+
 - [x] Search settings from the top of both panel containers.
   - [x] Add independent, fixed search fields, clear/Escape support, and an empty-results message.
   - [x] Match names, types, descriptions, metadata, and keywords across the panels docked in each container.
