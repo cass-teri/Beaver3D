@@ -1,14 +1,14 @@
 #usda 1.0
 (
-    doc = """Open this layer instead of ShdrPlygrnd_OpenPBR.usda to match the depth of
-field in Arnold's OpenPBR title render. Copy it next to ShdrPlygrnd_OpenPBR.usda
+    doc = """Open this layer instead of ShdrPlygrnd_OpenPBR.usda for subtle depth of
+field when comparing with Arnold's OpenPBR title render. Copy it next to ShdrPlygrnd_OpenPBR.usda
 (the folder that also holds cameras/, lights/ and materials/).
 
 The Maya camera's aperture was lost in the conversion to USD: renderCam_main keeps
 focusDistance = 169 but has no fStop, so USD renders it without depth of field.
-f/2 is measured from the title image: the pinboard, about 220 cm from the camera,
-is blurred by 2.5-3 px at 1820 px wide. With the 40 mm lens that is a 1 cm
-aperture radius. Adjust between f/1.6 and f/2.8 if your framing differs."""
+Use f/8 as the default to keep most of the scene sharp with only slight background
+blur. This replaces the earlier f/2 estimate, which produced too much bokeh in
+comparison with the goal image. The authored focus distance is retained."""
     defaultPrim = "World"
     endTimeCode = 100
     metersPerUnit = 0.01
@@ -24,6 +24,6 @@ over "renderCams"
 {
     over "renderCam_main"
     {
-        float fStop = 2
+        float fStop = 8
     }
 }

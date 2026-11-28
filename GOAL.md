@@ -226,7 +226,7 @@ References [Cycles sampling patterns](https://developer.blender.org/docs/feature
     - [x] Apply USD opinions authored over referenced MaterialX nodes: 120 inputs across 24 Playground materials, including stars at 0.5 nits, bulbs at 10 nits, and the thin-walled bottle, figurine and pacifier.
     - [x] Smooth face-varying UVs during subdivision according to `faceVaryingLinearInterpolation`, removing texture-padding streaks on chair slat ends and post tops.
     - [x] Keep UDIM and baked normal-map detail: 8-bit texture storage up to 16384 pixels, a UDIM texture resolution setting (default 2048 per tile, previously 1024), graph bakes at source resolution, and a 2 GiB resident GPU texture budget.
-    - [x] Add a Playground camera layer with the title render's depth of field (f/2 at 169 cm).
+    - [x] Add a Playground camera layer with subtle depth of field (f/8 at the authored 169 cm), reducing the earlier f/2 default's excessive bokeh.
   - [ ] Confirm visual parity using the supplied reference and Beaver images after the user tests the corrected build on the GPU.
 
 ## Renderer performance

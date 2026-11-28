@@ -6,13 +6,14 @@ authored render camera. Loading this preset retains the current camera,
 projection, film aperture, depth of field, aspect ratio, lights, environment
 intensity/placement, geometry, and materials.
 
-To match the title render's depth of field, copy
+For subtle depth of field closer to the title render, copy
 `OpenPBR-Playground-ArnoldCamera.usda` next to `ShdrPlygrnd_OpenPBR.usda` and
-import it instead. It sublayers the Playground and authors only `fStop = 2` on
+import it instead. It sublayers the Playground and authors only `fStop = 8` on
 `renderCam_main`. The Maya camera's aperture was lost in the USD conversion, which
-kept `focusDistance = 169` without an f-stop. f/2 (a 1 cm aperture radius with the
-40 mm lens) is measured from the pinboard blur in the title image; adjust between
-f/1.6 and f/2.8 if your framing differs.
+kept `focusDistance = 169` without an f-stop. The f/8 default retains that focus
+distance and keeps most of the scene sharp with slight background blur. It
+replaces the earlier f/2 estimate, which produced too much bokeh compared with
+the goal image.
 
 An independent check against the title image confirms this preset's display
 settings: re-displaying a Beaver render under ACES 1.0 SDR at +1 stop gave the
