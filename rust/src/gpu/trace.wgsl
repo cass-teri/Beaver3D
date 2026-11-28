@@ -2,7 +2,7 @@
 // Host layout and regression tests live in gpu/mod.rs. No vendor extensions.
 struct Parameters {
     resolution:vec4u, tile:vec4u, scene:vec4u,
-    camera:vec4f, pan:vec4f, light:vec4f, key_direction:vec4f, fill_direction:vec4f, key_color:vec4f, fill_color:vec4f, rim_direction:vec4f, rim_color:vec4f, background:vec4f,
+    camera:vec4f, camera_target:vec4f, pan:vec4f, light:vec4f, key_direction:vec4f, fill_direction:vec4f, key_color:vec4f, fill_color:vec4f, rim_direction:vec4f, rim_color:vec4f, background:vec4f,
     environment:vec4f, environment_size:vec4u, atmosphere:vec2f, shader_style:u32, toon_shadow_ambient:f32, shader_ramp:vec4f, paint_shadows:vec4f, paint_highlights:vec4f, paint_weights:array<vec4f,2>, optics:vec4f, environment_axes:array<vec4f,3>,
     photon_state:vec4u, photon_settings:vec4f, photon_guide:vec4f,
     lobe_depth:vec4u, transport:vec4f, reconstruction:vec4f, volume:vec4f, sampling:vec4u,
@@ -1545,7 +1545,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
         origin += vec3f(radius * cos(angle), radius * sin(angle), 0.0);
         direction = unit(focus - origin);
     }
-    let initial=Ray(unrotate(origin),unrotate(direction));
+    let initial=Ray(params.camera_target.xyz+unrotate(origin),unrotate(direction));
     var value=FilmPixel();
     // Camera coverage is a primary-intersection property, independent of
     // divergent bounce termination. Reuse this hit inside the integrator.

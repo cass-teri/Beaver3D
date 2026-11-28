@@ -2361,6 +2361,7 @@ impl CameraFrame {
                 roll: angle(start.roll, self.camera.roll),
                 distance: blend(start.distance, self.camera.distance),
                 pan: std::array::from_fn(|i| blend(start.pan[i], self.camera.pan[i])),
+                target: std::array::from_fn(|i| blend(start.target[i], self.camera.target[i])),
             }
         });
         let camera = moved.as_ref().unwrap_or(&self.camera);
@@ -2449,7 +2450,7 @@ impl CameraFrame {
             _ => (center, unit([sx, sy, -1.])),
         };
         Ray {
-            origin: basis.unrotate(origin),
+            origin: add(camera.target, basis.unrotate(origin)),
             direction: basis.unrotate(direction),
         }
     }
@@ -4082,6 +4083,7 @@ mod tests {
             roll: 0.,
             distance: 4.,
             pan: [0.; 2],
+            target: [0.; 3],
         };
         let size = [200, 100];
         options.camera_optics.projection = TraceProjection::Panorama;
@@ -4109,12 +4111,15 @@ mod tests {
         options.camera_optics.projection = TraceProjection::Standard;
         let start = Camera {
             pan: [2., 0.],
+            target: [1., -2., 3.],
             ..camera
         };
         options.camera_optics.shutter = Some((start, [0.25, 0.25]));
         let motion = CameraFrame::new(&camera, &options, size);
         let moved = motion.sample_ray(100., 50., &mut Rng::new(0, 0));
-        assert!((moved.origin[0] + 1.5).abs() < 1e-6);
+        assert!((moved.origin[0] + 0.75).abs() < 1e-6);
+        assert!((moved.origin[1] + 1.5).abs() < 1e-6);
+        assert!((moved.origin[2] - 6.25).abs() < 1e-6);
     }
 
     #[test]
@@ -4126,15 +4131,16 @@ mod tests {
             roll: 0.,
             distance: 4.,
             pan: [0.5, -0.25],
+            target: [1., 2., -3.],
         };
         let f = CameraFrame::new(&camera, &o, [100, 100]);
         let ray = f.ray(50., 50.);
-        assert_eq!(ray.origin, [-0.5, 0.25, 4.]);
+        assert_eq!(ray.origin, [0.5, 2.25, 1.]);
         assert_eq!(ray.direction, [0., 0., -1.]);
         o.ortho = true;
         let f = CameraFrame::new(&camera, &o, [100, 100]);
         let ray = f.ray(65., 50.);
-        assert!((ray.origin[0] + 0.1).abs() < 1e-6);
+        assert!((ray.origin[0] - 0.9).abs() < 1e-6);
         assert_eq!(ray.direction, [0., 0., -1.]);
     }
 }

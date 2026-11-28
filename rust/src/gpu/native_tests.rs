@@ -150,6 +150,55 @@ fn cpu(request: &Request) -> ColorImage {
         film.image(&request.options)
     }
 }
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_free_flight_camera_offset_matches_cpu() {
+    let context = device(wgpu::Limits::default());
+    let mut req = request(Document::sphere());
+    req.size = [32, 32];
+    req.samples = 32;
+    req.options.key = 0.;
+    req.options.fill = 0.;
+    req.options.ambient = 0.;
+    req.options.transparent = true;
+    set_input(
+        &mut req.document.materials[0],
+        "emission_color",
+        [1., 0.2, 0.1],
+    );
+    set_input(
+        &mut req.document.materials[0],
+        "emission_luminance",
+        [1.; 3],
+    );
+    for ortho in [false, true] {
+        req.options.ortho = ortho;
+        req.camera.target = [0.; 3];
+        let baseline = cpu(&req);
+        req.camera.target = [0.7, -0.4, 1.];
+        let reference = cpu(&req);
+        assert_ne!(baseline, reference, "Flight must change the rendered view");
+        let actual = context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap();
+        let error = reference
+            .pixels
+            .iter()
+            .zip(&actual.pixels)
+            .map(|(a, b)| {
+                a.to_array()
+                    .into_iter()
+                    .zip(b.to_array())
+                    .map(|(a, b)| a.abs_diff(b) as f32)
+                    .sum::<f32>()
+            })
+            .sum::<f32>()
+            / (4 * reference.pixels.len()) as f32;
+        assert!(error < 3., "ortho={ortho}, CPU/GPU pixel error={error}");
+    }
+}
 #[test]
 #[ignore = "Requires a native compute GPU"]
 fn native_device_selection_reuses_the_display_context() {

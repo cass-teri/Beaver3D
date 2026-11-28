@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Match Fermium-Ooze's SpaceMouse axis directions and camera-local free flight. Look around without orbiting the subject, fly through and beyond it, and hold middle mouse for roll. Preserve the translated camera in projects, CPU/GPU renders, motion blur, image layers, picking, and plugin overlays.
+
 - Enable six-axis SpaceMouse viewport navigation on Windows through Raw Input, alongside existing macOS driver support. Handle split/combined motion reports, hot-plugging, elapsed-time scaling, and stale-input cleanup; pause navigation when the viewport is hidden, the app loses focus, text is being edited, or geometry is being dragged or loaded.
 
 - Expand MCP from 13 to 27 tools, covering project files, authored cameras, lights, environments/AO, model transforms and image layers, texture maps/light linking, color management, presets, animation, sequence and deep/layered EXR export, and plugin/retopology jobs without file dialogs or desktop input. Add application status/progress, setting-coverage regression checks, and retain invisible authored USD cameras. Correct the bundled Playground render preset's metadata and preserve authored camera/lighting when applying it.

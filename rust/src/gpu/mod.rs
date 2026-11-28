@@ -68,6 +68,7 @@ struct Parameters {
     tile: [u32; 4],
     scene: [u32; 4], // record denoising moments, BVH node count, environment offset, has environment
     camera: [f32; 4],
+    camera_target: [f32; 4],
     pan: [f32; 4],
     light: [f32; 4],
     key_direction: [f32; 4],
@@ -1897,6 +1898,7 @@ fn parameters(
         roll,
         distance,
         pan,
+        target,
     } = request.camera;
     let RenderOptions {
         ortho,
@@ -1947,6 +1949,7 @@ fn parameters(
             scene.environment[3],
         ],
         camera: [yaw, pitch, distance, focal],
+        camera_target: four(target, 0.),
         pan: [
             pan[0],
             pan[1],
@@ -2119,7 +2122,7 @@ mod tests {
     }
     #[test]
     fn storage_layouts_match_wgsl_and_uv1_is_packed() {
-        assert_eq!(std::mem::size_of::<Parameters>(), 560);
+        assert_eq!(std::mem::size_of::<Parameters>(), 576);
         assert_eq!(std::mem::size_of::<FilmPixel>(), 48);
         assert_eq!(
             std::mem::size_of::<GpuPhoton>(),

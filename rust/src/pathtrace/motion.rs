@@ -5,6 +5,35 @@ use std::collections::BTreeMap;
 
 type MeshSample = ([V3; 3], [V3; 3]);
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebasing_free_flight_camera_preserves_world_eye_and_target() {
+        let doc = Document::sphere();
+        let geometry = Geometry::capture(&doc);
+        let camera = Camera {
+            target: [1., -2., 3.],
+            pan: [0.2, -0.4],
+            ..Default::default()
+        };
+        let (old_center, old_extent) = doc.bounds();
+        let new_bounds = ([2., -3., 1.], 7.);
+        let moved = geometry.rebase_camera(camera.clone(), new_bounds);
+        for (before, after) in [(camera.eye(), moved.eye()), (camera.target, moved.target)] {
+            let before = add(old_center, mul(before, old_extent * 0.5));
+            let after = add(new_bounds.0, mul(after, new_bounds.1 * 0.5));
+            assert!(
+                before
+                    .into_iter()
+                    .zip(after)
+                    .all(|(a, b)| (a - b).abs() < 1e-5)
+            );
+        }
+    }
+}
+
 pub(crate) struct Geometry {
     bounds: (V3, f32),
     models: BTreeMap<u64, Model>,
@@ -37,9 +66,11 @@ impl Geometry {
             return camera;
         }
         let basis = crate::viewport::CameraBasis::new(&camera);
-        let eye = basis.unrotate([-camera.pan[0], -camera.pan[1], camera.distance]);
+        let eye = camera.eye();
         let world = add(center, mul(eye, extent * 0.5));
-        let [x, y, z] = basis.rotate(mul(sub(world, bounds.0), 2. / bounds.1));
+        let target_world = add(center, mul(camera.target, extent * 0.5));
+        camera.target = mul(sub(target_world, bounds.0), 2. / bounds.1);
+        let [x, y, z] = basis.rotate(sub(mul(sub(world, bounds.0), 2. / bounds.1), camera.target));
         camera.pan = [-x, -y];
         camera.distance = z;
         camera

@@ -55,7 +55,7 @@ pub(crate) fn add_plate(
     let pivot = add(
         center,
         mul(
-            basis.unrotate([-camera.pan[0], -camera.pan[1], camera.distance - depth]),
+            camera.unrotate_point([-camera.pan[0], -camera.pan[1], camera.distance - depth]),
             extent * 0.5,
         ),
     );
@@ -177,7 +177,7 @@ pub(crate) fn raster_layers(
                 return None;
             }
             let view = triangle.positions.map(|position| {
-                let v = basis.rotate(mul(sub(position, center), 2. / extent));
+                let v = basis.rotate(sub(mul(sub(position, center), 2. / extent), camera.target));
                 [
                     v[0] + camera.pan[0],
                     v[1] + camera.pan[1],

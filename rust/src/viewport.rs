@@ -13,6 +13,9 @@ pub struct Camera {
     pub roll: f32,
     pub distance: f32,
     pub pan: [f32; 2],
+    /// Orbit-center offset in normalized world units; zero in older projects.
+    #[serde(default)]
+    pub target: V3,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -22,10 +25,23 @@ impl Default for Camera {
             roll: 0.,
             distance: 4.7,
             pan: [0.; 2],
+            target: [0.; 3],
         }
     }
 }
 impl Camera {
+    pub(crate) fn eye(&self) -> V3 {
+        self.unrotate_point([-self.pan[0], -self.pan[1], self.distance])
+    }
+
+    pub(crate) fn rotate_point(&self, point: V3) -> V3 {
+        CameraBasis::new(self).rotate(sub(point, self.target))
+    }
+
+    pub(crate) fn unrotate_point(&self, point: V3) -> V3 {
+        add(self.target, CameraBasis::new(self).unrotate(point))
+    }
+
     pub fn preferred_usd_metadata(doc: &Document) -> Option<&serde_json::Value> {
         let cameras = doc.usd.as_ref()?["cameras"].as_array()?;
         cameras
@@ -602,7 +618,7 @@ fn rasterize(
             continue;
         }
         let view = t.positions.map(|p| {
-            let mut v = rotate(mul(sub(p, center), 2. / extent));
+            let mut v = rotate(sub(mul(sub(p, center), 2. / extent), camera.target));
             v[0] += camera.pan[0];
             v[1] += camera.pan[1];
             v[2] = camera.distance - v[2];
@@ -1178,6 +1194,30 @@ mod texture_render_tests {
     use super::*;
     use crate::assets::{SceneAssets, checker_input};
     use serde_json::json;
+    #[test]
+    fn free_flight_offset_matches_equivalent_pan_in_raster() {
+        let doc = Document::sphere();
+        let assets = SceneAssets::new(&doc);
+        let offset = Camera {
+            yaw: 0.,
+            pitch: 0.,
+            target: [0.3, -0.2, 0.],
+            ..Default::default()
+        };
+        let equivalent = Camera {
+            target: [0.; 3],
+            pan: [-0.3, 0.2],
+            ..offset.clone()
+        };
+        for ortho in [false, true] {
+            let mut options = options();
+            options.ortho = ortho;
+            let actual = render(&doc, &offset, 64, 64, &options, &assets);
+            let expected = render(&doc, &equivalent, 64, 64, &options, &assets);
+            assert_eq!(actual, expected, "ortho={ortho}");
+        }
+    }
+
     fn options() -> RenderOptions {
         RenderOptions {
             shader: Default::default(),

@@ -249,11 +249,17 @@ On macOS, build the app and run
 ZBrush installation. Restart ZBrush and select Beaver3D from the GoZ application
 list. **File → Import latest GoZ** and **Append latest GoZ** read the shared transfer list.
 
-SpaceMouse translates and rotates the viewport camera on six axes on Windows
-and macOS. Navigation works while Beaver3D is focused and the viewport is
-visible; it pauses during text entry, model/light dragging, and geometry
-loading. Save your work and relaunch a newly built app to activate updated
-device support.
+SpaceMouse uses Fermium-Ooze's camera-local free-flight directions on Windows
+and macOS: slide the cap to strafe, lift/lower to move along the camera's up
+axis, push/pull to fly forward/backward, and tilt/twist to look around in place.
+Hold middle mouse to enable roll, as in the game. Pitch stops at ±89°.
+Flight can pass through and beyond the subject without an orbit-distance
+boundary; movement speed does not shrink as you approach it. The camera position
+is saved with the project and shared by viewport, picking, and CPU/GPU rendering.
+Navigation works while
+Beaver3D is focused and the viewport is visible; it pauses during text entry,
+model/light dragging, and geometry loading. Save your work and relaunch a newly
+built app to activate updated device support.
 
 Windows reads 3Dconnexion/Logitech multi-axis HID devices through Raw Input,
 including split and combined six-axis reports and devices connected after

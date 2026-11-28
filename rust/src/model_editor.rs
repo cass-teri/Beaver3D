@@ -25,19 +25,16 @@ fn screen_ray(
     let screen = (pointer - rect.center()) / (rect.height() * (focal / 50.) * 1.5);
     if ortho {
         (
-            unrotate(
-                camera,
-                [
-                    screen.x * camera.distance - camera.pan[0],
-                    -screen.y * camera.distance - camera.pan[1],
-                    camera.distance,
-                ],
-            ),
+            camera.unrotate_point([
+                screen.x * camera.distance - camera.pan[0],
+                -screen.y * camera.distance - camera.pan[1],
+                camera.distance,
+            ]),
             unrotate(camera, [0., 0., -1.]),
         )
     } else {
         (
-            unrotate(camera, [-camera.pan[0], -camera.pan[1], camera.distance]),
+            camera.eye(),
             unit(unrotate(camera, [screen.x, -screen.y, -1.])),
         )
     }
@@ -1099,6 +1096,7 @@ pub(crate) mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(100., 60.), egui::vec2(800., 600.));
         let camera = Camera {
             pan: [0.3, -0.2],
+            target: [0.4, -0.5, 0.7],
             ..Default::default()
         };
         let position = [0.7, -0.1, 0.4];

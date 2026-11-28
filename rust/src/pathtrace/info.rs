@@ -300,7 +300,9 @@ impl<'a> Frame<'a> {
         }
         let (center, extent) = reference.bounds;
         let frame = self.reference.as_ref()?;
-        let [x, y, z] = frame.basis.rotate(mul(sub(world, center), 2. / extent));
+        let [x, y, z] = frame
+            .camera
+            .rotate_point(mul(sub(world, center), 2. / extent));
         use crate::viewport::TraceProjection;
         let optics = &frame.options.camera_optics;
         let [width, height] = frame.size.map(|value| value as f32);

@@ -2,6 +2,13 @@
 
 ## SpaceMouse navigation
 
+- [ ] Match Fermium-Ooze's SpaceMouse control directions and free flight.
+  - [x] Read the game's HID mapping and CameraController; match camera-local translation, pitch/yaw/roll signs, middle-mouse roll, and the ±89° pitch limit. Preserve the eye position when looking around and allow flight past the subject at a constant movement gain.
+  - [x] Persist a backward-compatible camera target offset and carry it through raster/CPU/GPU rendering, picking, image layers, motion blur, and plugin overlays.
+  - [x] Pass 41 focused checks for navigation, camera serialization, raster projection, CPU camera/shutter rays, motion rebasing, picking, overlays, image layers, MCP camera round trips, and GPU shader validation/packing. The two MCP socket tests pass outside the sandbox.
+  - [x] Build the Windows release and refresh the MCP bridge. The first default build was blocked by the running app's executable lock; an alternate build succeeded, then the normal release build succeeded after the user closed Beaver3D.
+  - [ ] Finish native CPU/GPU image parity validation. Added a perspective/orthographic camera-offset regression; stopped its RTX 3080 Ti / DX12 run after eight minutes of shader compilation without a comparison result. Physical navigation also needs checking after reopening the rebuilt app.
+
 - [x] Enable SpaceMouse navigation in the Windows 3D viewport alongside macOS.
   - [x] Add a Windows Raw Input listener for six-axis split/combined HID reports, hot-plugging, focus gating, stale-input cleanup, and frame-rate-independent movement; retain macOS driver support and shared camera controls.
   - [x] Pass six SpaceMouse tests covering report decoding, simultaneous camera controls, navigation limits, inactive/stale input, and native Windows listener startup/shutdown, plus five model-editor regressions. Detect the connected SpaceMouse Pro HID collection (046d:c62b); physical navigation still needs validation after relaunch.

@@ -730,14 +730,9 @@ impl eframe::App for BeaverApp {
             if fit {
                 self.frame_asset();
             }
-            if axes != [0.; 6] {
-                let scale = self.camera.distance * 0.00004;
-                self.camera.pan[0] -= axes[0] * scale;
-                self.camera.pan[1] += axes[2] * scale;
-                self.camera.distance = (self.camera.distance + axes[1] * scale).clamp(0.1, 200.);
-                self.camera.pitch = (self.camera.pitch + axes[3] * 0.00001).clamp(-1.56, 1.56);
-                self.camera.roll += axes[4] * 0.00001;
-                self.camera.yaw -= axes[5] * 0.00001;
+            let roll_enabled =
+                ctx.input(|input| input.pointer.button_down(egui::PointerButton::Middle));
+            if spacemouse::navigate(&mut self.camera, axes, roll_enabled) {
                 self.dirty = true;
                 self.unsaved = true;
             }

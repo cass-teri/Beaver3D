@@ -9,7 +9,7 @@ pub struct LightDrag {
     cancelled: bool,
 }
 pub(crate) fn rotate(camera: &Camera, v: V3) -> V3 {
-    CameraBasis::new(camera).rotate(v)
+    camera.rotate_point(v)
 }
 pub(crate) fn unrotate(camera: &Camera, v: V3) -> V3 {
     CameraBasis::new(camera).unrotate(v)
@@ -49,19 +49,16 @@ pub(crate) fn axis_parameter(
     let screen = (pointer - rect.center()) / scale;
     let (origin, direction) = if ortho {
         (
-            unrotate(
-                camera,
-                [
-                    screen.x * camera.distance - camera.pan[0],
-                    -screen.y * camera.distance - camera.pan[1],
-                    camera.distance,
-                ],
-            ),
+            camera.unrotate_point([
+                screen.x * camera.distance - camera.pan[0],
+                -screen.y * camera.distance - camera.pan[1],
+                camera.distance,
+            ]),
             unrotate(camera, [0., 0., -1.]),
         )
     } else {
         (
-            unrotate(camera, [-camera.pan[0], -camera.pan[1], camera.distance]),
+            camera.eye(),
             unit(unrotate(camera, [screen.x, -screen.y, -1.])),
         )
     };

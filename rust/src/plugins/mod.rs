@@ -332,6 +332,7 @@ impl<'a> Host<'a> {
         if [camera.yaw, camera.pitch, camera.roll, camera.distance]
             .iter()
             .chain(&camera.pan)
+            .chain(&camera.target)
             .any(|v| !v.is_finite())
         {
             return Err("Camera values must be finite numbers.".into());
@@ -673,7 +674,7 @@ impl Projection {
             basis: CameraBasis::new(camera),
             pan: camera.pan,
             distance: camera.distance,
-            center,
+            center: add(center, mul(camera.target, extent * 0.5)),
             scale: 2. / extent,
             ortho,
             focal,
@@ -939,6 +940,7 @@ mod tests {
         let doc = Document::sphere();
         let camera = Camera {
             pan: [0.1, -0.2],
+            target: [0.4, -0.5, 0.7],
             ..Camera::default()
         };
         let rect = egui::Rect::from_min_size(egui::pos2(10., 20.), egui::vec2(640., 360.));

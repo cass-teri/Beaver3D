@@ -489,6 +489,7 @@ impl Wireframe {
         ]
         .into_iter()
         .chain(center)
+        .chain(camera.target)
         .map(|v| u64::from(v.to_bits()))
         .collect();
         key.push(pose);
