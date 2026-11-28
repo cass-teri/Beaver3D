@@ -1,5 +1,12 @@
 # Renderer roadmap
 
+## SpaceMouse navigation
+
+- [x] Enable SpaceMouse navigation in the Windows 3D viewport alongside macOS.
+  - [x] Add a Windows Raw Input listener for six-axis split/combined HID reports, hot-plugging, focus gating, stale-input cleanup, and frame-rate-independent movement; retain macOS driver support and shared camera controls.
+  - [x] Pass six SpaceMouse tests covering report decoding, simultaneous camera controls, navigation limits, inactive/stale input, and native Windows listener startup/shutdown, plus five model-editor regressions. Detect the connected SpaceMouse Pro HID collection (046d:c62b); physical navigation still needs validation after relaunch.
+  - [x] Build the Windows release and refresh the stable MCP bridge. Save and relaunch Beaver3D to activate the new backend; MCP does not expose application relaunch.
+
 ## Settings discovery
 
 - [x] Search settings from the top of both panel containers.

@@ -249,8 +249,18 @@ On macOS, build the app and run
 ZBrush installation. Restart ZBrush and select Beaver3D from the GoZ application
 list. **File → Import latest GoZ** and **Append latest GoZ** read the shared transfer list.
 
-With the 3Dconnexion macOS driver installed, SpaceMouse translates and rotates
-the viewport camera on six axes. Its Fit button frames the current asset.
+SpaceMouse translates and rotates the viewport camera on six axes on Windows
+and macOS. Navigation works while Beaver3D is focused and the viewport is
+visible; it pauses during text entry, model/light dragging, and geometry
+loading. Save your work and relaunch a newly built app to activate updated
+device support.
+
+Windows reads 3Dconnexion/Logitech multi-axis HID devices through Raw Input,
+including split and combined six-axis reports and devices connected after
+launch. Motion is scaled by elapsed time, with a small neutral dead zone and a
+timeout for lost reports. Device buttons are not mapped on Windows; use the
+viewport's framing controls. On macOS, install the 3Dconnexion driver; the Fit
+button frames the current asset.
 
 ## Surface shader presets
 

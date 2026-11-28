@@ -39,7 +39,7 @@ mod render_job;
 mod sequence_export;
 mod settings_search;
 mod shader_presets;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod spacemouse;
 mod studio_presets;
 mod style_finish;
@@ -88,7 +88,7 @@ struct BeaverApp {
     lighting_preset_name: String,
     saved_view: Option<Camera>,
     project_path: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     spacemouse: Option<spacemouse::SpaceMouse>,
     render_devices: Vec<std::sync::Arc<gpu::RenderDevice>>,
     doc: Document,
@@ -169,7 +169,7 @@ impl BeaverApp {
             lighting_preset_name: String::new(),
             saved_view: None,
             project_path: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             spacemouse: spacemouse::SpaceMouse::open(cc.egui_ctx.clone()),
             selected_model: None,
             model_drag: None,
@@ -717,10 +717,14 @@ impl eframe::App for BeaverApp {
             self.import(path);
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        #[cfg(target_os = "macos")]
-        let navigation_active =
-            !self.awaiting_import_geometry() && ctx.input(|input| input.focused);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let navigation_active = self.show_viewport
+            && !self.awaiting_import_geometry()
+            && self.model_drag.is_none()
+            && self.light_drag.is_none()
+            && !ctx.wants_keyboard_input()
+            && ctx.input(|input| input.focused);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(device) = &mut self.spacemouse {
             let (fit, axes) = device.poll(navigation_active);
             if fit {

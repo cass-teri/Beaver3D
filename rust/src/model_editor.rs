@@ -786,7 +786,7 @@ pub(crate) mod tests {
             lighting_preset_name: String::new(),
             saved_view: None,
             project_path: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             spacemouse: None,
             selected_model: Some(0),
             model_drag: None,
