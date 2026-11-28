@@ -460,6 +460,41 @@ impl BeaverApp {
         self.setting_slider(ui, "shadowSoftness", "Key shadow softness", 0.0..=24., 0.);
         ui.add_space(12.);
         section(ui, "ENVIRONMENT");
+        self.environment_image_controls(ui);
+        self.setting_slider(
+            ui,
+            "environmentRotation",
+            "ROTATION / DEGREES",
+            -180.0..=180.0,
+            0.,
+        );
+        let mut show = self.environment_background();
+        if controls::row(
+            ui,
+            egui::Checkbox::new(&mut show, "Show environment to camera"),
+        )
+        .changed()
+        {
+            self.settings["rustEnvironmentCameraVisible"] = json!(show);
+            self.dirty = true;
+            self.unsaved = true;
+        }
+        let mut reflections = self.settings["rustEnvironmentReflections"] != false;
+        if controls::row(
+            ui,
+            egui::Checkbox::new(&mut reflections, "Show environment in reflections"),
+        )
+        .changed()
+        {
+            self.settings["rustEnvironmentReflections"] = json!(reflections);
+            self.dirty = true;
+            self.unsaved = true;
+        }
+        ui.label(RichText::new("Radiance HDR, OpenEXR, PNG, JPEG or TIFF. Diffuse lighting and blurred reflections are approximated for preview.").size(11.).color(Color32::GRAY));
+        ui.add_space(12.);
+        self.setting_slider(ui, "exposure", "EXPOSURE / EV", -4.0..=4.0, 0.);
+    }
+    pub(crate) fn environment_image_controls(&mut self, ui: &mut egui::Ui) {
         ui.label(
             self.doc
                 .environment
@@ -506,39 +541,8 @@ impl BeaverApp {
                 Err(e) => self.status = e,
             }
         }
-        self.setting_slider(
-            ui,
-            "environmentRotation",
-            "ROTATION / DEGREES",
-            -180.0..=180.0,
-            0.,
-        );
-        let mut show = self.environment_background();
-        if controls::row(
-            ui,
-            egui::Checkbox::new(&mut show, "Show environment to camera"),
-        )
-        .changed()
-        {
-            self.settings["rustEnvironmentCameraVisible"] = json!(show);
-            self.dirty = true;
-            self.unsaved = true;
-        }
-        let mut reflections = self.settings["rustEnvironmentReflections"] != false;
-        if controls::row(
-            ui,
-            egui::Checkbox::new(&mut reflections, "Show environment in reflections"),
-        )
-        .changed()
-        {
-            self.settings["rustEnvironmentReflections"] = json!(reflections);
-            self.dirty = true;
-            self.unsaved = true;
-        }
-        ui.label(RichText::new("Radiance HDR, OpenEXR, PNG, JPEG or TIFF. Diffuse lighting and blurred reflections are approximated for preview.").size(11.).color(Color32::GRAY));
-        ui.add_space(12.);
-        self.setting_slider(ui, "exposure", "EXPOSURE / EV", -4.0..=4.0, 0.);
     }
+
     pub(crate) fn camera_panel(&mut self, ui: &mut egui::Ui) {
         self.projection_control(ui);
         self.setting_slider(ui, "focalLength", "Focal length (mm)", 20.0..=120.0, 50.);

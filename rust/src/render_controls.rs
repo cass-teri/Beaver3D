@@ -584,7 +584,7 @@ impl BeaverApp {
         }
     }
 
-    fn target_renderer_controls(&mut self, ui: &mut egui::Ui, target: Target) {
+    pub(crate) fn target_renderer_controls(&mut self, ui: &mut egui::Ui, target: Target) {
         let [kernel_key, backend_key, bounce_key, preset_key] = target.keys();
         let previous = kernel_id(&self.settings[kernel_key]);
         let mut kernel = previous;
@@ -2236,7 +2236,7 @@ impl BeaverApp {
 }
 
 impl BeaverApp {
-    fn display_transform_controls(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn display_transform_controls(&mut self, ui: &mut egui::Ui) {
         let choices = [
             ("filmic", "Filmic"),
             ("reinhard", "Reinhard (legacy)"),
@@ -2346,7 +2346,7 @@ impl BeaverApp {
         }
     }
 
-    fn display_lut_controls(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn display_lut_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if controls::button(ui, "Load LUT…").clicked()
                 && let Some(path) = rfd::FileDialog::new()

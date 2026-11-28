@@ -1,4 +1,4 @@
-//! The render settings an MCP client may read and change, with their
+//! Shared render-setting metadata for MCP clients and panel search, with
 //! defaults, accepted ranges and meaning. Defaults and ranges mirror what the
 //! renderer applies when it reads each key; keep them in step with
 //! `render_controls.rs`, `main.rs` and `workspace.rs`.
@@ -6,7 +6,7 @@
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Group {
+pub(crate) enum Group {
     Output,
     Sampling,
     Transport,
@@ -20,7 +20,7 @@ pub(super) enum Group {
     Preview,
 }
 
-pub(super) const GROUPS: [(Group, &str); 11] = [
+pub(crate) const GROUPS: [(Group, &str); 11] = [
     (Group::Output, "output"),
     (Group::Sampling, "sampling"),
     (Group::Transport, "transport"),
@@ -35,7 +35,7 @@ pub(super) const GROUPS: [(Group, &str); 11] = [
 ];
 
 impl Group {
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         GROUPS
             .iter()
             .find(|(group, _)| *group == self)
@@ -43,7 +43,7 @@ impl Group {
             .unwrap_or("other")
     }
 
-    pub(super) fn parse(name: &str) -> Option<Self> {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
         GROUPS
             .iter()
             .find(|(_, candidate)| *candidate == name)
@@ -52,7 +52,7 @@ impl Group {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Number(f64, f64),
     Integer(f64, f64),
     Bool,
@@ -67,13 +67,13 @@ pub(super) enum Kind {
     Object,
 }
 
-pub(super) struct Entry {
-    pub(super) key: &'static str,
-    pub(super) group: Group,
-    pub(super) kind: Kind,
+pub(crate) struct Entry {
+    pub(crate) key: &'static str,
+    pub(crate) group: Group,
+    pub(crate) kind: Kind,
     /// JSON used when the key is unset; `null` means the scene decides.
-    pub(super) default: &'static str,
-    pub(super) about: &'static str,
+    pub(crate) default: &'static str,
+    pub(crate) about: &'static str,
 }
 
 const KERNELS: &[&str] = &["path", "neural", "direct", "pmc", "info"];
@@ -93,7 +93,7 @@ macro_rules! entry {
     };
 }
 
-pub(super) const ENTRIES: &[Entry] = &[
+pub(crate) const ENTRIES: &[Entry] = &[
     entry!(
         "cameraApertureScale",
         Camera,
@@ -996,17 +996,17 @@ pub(super) const ENTRIES: &[Entry] = &[
     ),
 ];
 
-pub(super) fn find(key: &str) -> Option<&'static Entry> {
+pub(crate) fn find(key: &str) -> Option<&'static Entry> {
     ENTRIES.iter().find(|entry| entry.key == key)
 }
 
 impl Entry {
-    pub(super) fn default_value(&self) -> Value {
+    pub(crate) fn default_value(&self) -> Value {
         serde_json::from_str(self.default).unwrap_or(Value::Null)
     }
 
     /// One line for get_settings: `key = value — kind, default. About.`
-    pub(super) fn line(&self, value: &Value) -> String {
+    pub(crate) fn line(&self, value: &Value) -> String {
         let range = |min: f64, max: f64| format!("{min} to {max}");
         let kind = match self.kind {
             Number(min, max) => format!("number {}", range(min, max)),
@@ -1036,7 +1036,7 @@ impl Entry {
 
     /// Check a new value; `null` (restore the default) is always accepted.
     /// Integers are rounded.
-    pub(super) fn check(&self, value: &Value) -> Result<Value, String> {
+    pub(crate) fn check(&self, value: &Value) -> Result<Value, String> {
         if value.is_null() {
             return Ok(Value::Null);
         }
@@ -1121,7 +1121,7 @@ impl Entry {
 
 /// Round binary floating-point noise (0.550000011920929 → 0.55) to six
 /// significant digits, recursively, for listings.
-pub(super) fn tidy(value: &Value) -> Value {
+pub(crate) fn tidy(value: &Value) -> Value {
     match value {
         Value::Number(n) if n.is_f64() => {
             let f = n.as_f64().unwrap_or_default();
@@ -1142,7 +1142,7 @@ pub(super) fn tidy(value: &Value) -> Value {
 
 /// A short stand-in for large stored values such as embedded display
 /// tables, so settings listings stay small.
-pub(super) fn summarize(value: &Value) -> Value {
+pub(crate) fn summarize(value: &Value) -> Value {
     const LIMIT: usize = 400;
     let size = value.to_string().len();
     if size <= LIMIT {

@@ -1,5 +1,12 @@
 # Renderer roadmap
 
+## Settings discovery
+
+- [x] Search settings from the top of both panel containers.
+  - [x] Add independent, fixed search fields, clear/Escape support, and an empty-results message.
+  - [x] Match names, types, descriptions, metadata, and keywords across the panels docked in each container.
+  - [x] Pass 18 focused search, panel-layout, settings-catalogue, and plugin-panel tests; build the Windows release and refresh the MCP bridge.
+
 ## MCP clients
 
 - [x] Support complete scene/render workflows exclusively through MCP.

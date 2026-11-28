@@ -11,7 +11,7 @@
 
 pub(crate) mod application;
 pub(crate) mod bridge;
-mod catalog;
+pub(crate) mod catalog;
 mod extension;
 mod images;
 pub(crate) mod server;

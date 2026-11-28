@@ -37,6 +37,7 @@ mod rebuilt;
 mod render_controls;
 mod render_job;
 mod sequence_export;
+mod settings_search;
 mod shader_presets;
 #[cfg(target_os = "macos")]
 mod spacemouse;

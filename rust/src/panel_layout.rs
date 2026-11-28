@@ -80,7 +80,7 @@ impl Panel {
         Self::Presets,
     ];
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Plugin(id) => id.manifest().name,
             Self::Asset => "Asset",
@@ -129,6 +129,9 @@ enum Side {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct PanelLayout {
+    /// Per-container filters are transient and never stored in a project/layout.
+    #[serde(skip)]
+    search: [String; 2],
     #[serde(deserialize_with = "known_panels")]
     left: Vec<Panel>,
     #[serde(deserialize_with = "known_panels")]
@@ -140,6 +143,7 @@ pub(crate) struct PanelLayout {
 impl Default for PanelLayout {
     fn default() -> Self {
         Self {
+            search: Default::default(),
             left: Panel::ALL
                 .into_iter()
                 .filter(|panel| panel.default_side() == Side::Left)
@@ -258,6 +262,7 @@ impl PanelLayout {
 
     pub(crate) fn saved(&self) -> Value {
         let mut saved = Self {
+            search: Default::default(),
             left: self.left.clone(),
             right: self.right.clone(),
             floating: Vec::new(),
@@ -336,26 +341,41 @@ impl BeaverApp {
                 .width_range(200.0..=420.0)
                 .resizable(true)
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical()
+                    let query = &mut self.panel_layout.search[side as usize];
+                    let changed = crate::settings_search::search_box(ui, side, query);
+                    let query = crate::settings_search::Query::new(query);
+                    ui.separator();
+                    let mut scroll = egui::ScrollArea::vertical()
                         .auto_shrink([false, true])
-                        .id_salt(side)
-                        .show(ui, |ui| {
-                            for panel in panels {
+                        .id_salt(side);
+                    if changed {
+                        scroll = scroll.vertical_scroll_offset(0.);
+                    }
+                    scroll.show(ui, |ui| {
+                        let mut found = false;
+                        for panel in panels {
+                            if query.is_empty() {
                                 self.docked_panel(ui, panel, side);
+                            } else {
+                                found |= self.search_panel(ui, panel, &query);
                             }
-                            if dragging {
-                                let (_, response) = ui.dnd_drop_zone::<Panel, _>(
-                                    egui::Frame::group(ui.style()),
-                                    |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.weak("Drop panel here");
-                                    },
-                                );
-                                if let Some(panel) = response {
-                                    self.dock_panel(*panel, side, None);
-                                }
+                        }
+                        if !query.is_empty() && !found {
+                            ui.weak("No matching settings in this panel container.");
+                        }
+                        if dragging {
+                            let (_, response) = ui.dnd_drop_zone::<Panel, _>(
+                                egui::Frame::group(ui.style()),
+                                |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.weak("Drop panel here");
+                                },
+                            );
+                            if let Some(panel) = response {
+                                self.dock_panel(*panel, side, None);
                             }
-                        });
+                        }
+                    });
                 });
         }
         for panel in self.panel_layout.floating.clone() {
@@ -473,7 +493,7 @@ impl BeaverApp {
 }
 
 impl Panel {
-    fn tone(self) -> Color32 {
+    pub(crate) fn tone(self) -> Color32 {
         match self {
             Self::Asset | Self::Scene | Self::Camera => controls::SCENE,
             Self::Project | Self::Presets => controls::BEAVER,
@@ -488,6 +508,63 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn searches_are_independent_transient_and_follow_docked_panels() {
+        let mut app = crate::model_editor::tests::app();
+        app.panel_layout.search = ["no left matches".into(), "focal".into()];
+        let ctx = egui::Context::default();
+        crate::panel_icons::install(&ctx);
+        let frame = |app: &mut BeaverApp| {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 1200.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.panel_docks(ctx),
+            );
+            fn texts(shape: &egui::epaint::Shape, result: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(text) => result.push(text.galley.text().to_owned()),
+                    egui::epaint::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            texts(shape, result);
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            let mut result = Vec::new();
+            for shape in output.shapes {
+                texts(&shape.shape, &mut result);
+            }
+            result
+        };
+        frame(&mut app);
+        let text = frame(&mut app);
+        assert!(text.iter().any(|text| text == "Focal length"), "{text:?}");
+        assert!(
+            text.iter()
+                .any(|text| text.contains("No matching settings"))
+        );
+        assert!(!text.iter().any(|text| text == "Surface shader"));
+        assert!(app.panel_layout.saved().get("search").is_none());
+        app.dock_panel(Panel::Camera, Side::Left, None);
+        app.panel_layout.search[0] = "focal".into();
+        let text = frame(&mut app);
+        assert_eq!(
+            text.iter().filter(|text| *text == "Focal length").count(),
+            1
+        );
+        let before = app.panel_layout.saved();
+        app.panel_layout.search = Default::default();
+        frame(&mut app);
+        assert_eq!(before, app.panel_layout.saved());
+        assert!(!app.unsaved);
+    }
 
     #[test]
     fn inserts_renderer_in_legacy_layout_without_resetting_custom_docks() {
