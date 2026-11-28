@@ -30,19 +30,24 @@ struct StoredPreferences {
     recent_projects: Vec<PathBuf>,
 }
 
+/// Beaver3D's per-user settings folder, such as `%APPDATA%\Beaver3D`.
+pub(crate) fn directory() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else if cfg!(target_os = "windows") {
+        env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    };
+    base.map(|dir| dir.join("Beaver3D"))
+}
+
 impl Preferences {
     pub(crate) fn load() -> Self {
-        let directory = if cfg!(target_os = "macos") {
-            env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
-        } else if cfg!(target_os = "windows") {
-            env::var_os("APPDATA").map(PathBuf::from)
-        } else {
-            env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        };
-        Self::read(directory.map(|dir| dir.join("Beaver3D").join("preferences.json")))
+        Self::read(directory().map(|dir| dir.join("preferences.json")))
     }
 
     fn read(path: Option<PathBuf>) -> Self {

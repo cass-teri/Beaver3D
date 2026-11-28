@@ -1162,9 +1162,16 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if matches!(
         args.get(1).map(String::as_str),
-        Some("--render-worker" | "--benchmark-usd" | "--benchmark")
+        Some("--render-worker" | "--benchmark-usd" | "--benchmark" | "--mcp")
     ) {
         process::attach_parent_console();
+    }
+    if args.get(1).map(String::as_str) == Some("--mcp") {
+        if let Err(error) = plugins::mcp::bridge::run() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     if args.get(1).map(String::as_str) == Some("--render-worker") {
         if let Err(error) = distributed::worker() {

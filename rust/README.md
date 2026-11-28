@@ -933,6 +933,99 @@ hierarchy of the dense remesh, vertices sharing a lattice point are merged, and
 triangle pairs forming one lattice square become quads before a Catmull–Clark
 style split makes everything quads.
 
+### MCP Server
+
+Lets Claude, OpenAI Codex, or any [Model Context Protocol](https://modelcontextprotocol.io)
+client, tune a render with you: it reads the scene and settings, changes
+settings, materials and the camera, renders, looks at the result and compares it
+with a reference image. Turn on **Plugins → MCP Server**; it listens only on
+this computer (`127.0.0.1`) and only while it is on.
+
+**Connect a client.** The panel's **Claude Desktop** button writes a Claude
+Desktop extension, `Beaver3D.mcpb`, to Beaver3D's settings folder and opens it,
+so Claude Desktop offers to install it. **Claude Code** copies a
+`claude mcp add` command to run in a terminal. **OpenAI Codex** copies a
+`codex mcp add` command (use PowerShell on Windows). Run it and restart Codex
+to load the server. These clients start `Beaver3D --mcp` (the
+installed `Beaver3D.exe`, or `Beaver3D.app/Contents/MacOS/Beaver3D`), a small
+stdio server that forwards each tool call to the running app. The client can
+start before Beaver3D; tool calls then report that the app or plugin is not
+running.
+
+**Development builds.** Don't point a client at Cargo's output. Clients keep
+the bridge running, which on Windows locks `beaver3d-rust.exe` so the next
+build fails, and `cargo clean` deletes it. Instead, run this once from the
+repository root:
+
+```sh
+python rust/tools/setup_mcp_bridge.py --install
+```
+
+It copies the newest build in `rust/target` to `rust/.runtime/mcp-bridge` and
+opens `Beaver3D-dev.mcpb`, a Claude Desktop extension that starts that copy.
+After later builds, run it without `--install` to refresh the copy; a copy
+Claude is still running is renamed aside and replaced. Tool calls run in the
+Beaver3D app you have open, so Claude only needs to restart the bridge (turn the
+extension off and on, or restart Claude) after a build that adds or changes
+tools. The script also prints the matching Claude Code and OpenAI Codex commands
+and writes `rust/.runtime/mcp-bridge/Beaver3D-dev.codex.toml`, a snippet for
+Codex's `config.toml`. To register the development bridge with Codex, run:
+
+```sh
+python rust/tools/setup_mcp_bridge.py --install-codex
+```
+
+This uses `codex mcp add` to preserve your other Codex settings. Codex must be
+on PATH. Restart Codex after registering the server. The app, CLI and IDE
+extension share [Codex's MCP configuration](https://developers.openai.com/codex/mcp/).
+Keep Beaver3D open with **Plugins → MCP Server** enabled while using its tools.
+In a development build, the panel's **Claude Desktop** button copies the script
+command; **Claude Code** and **OpenAI Codex** point at the copy.
+
+Other MCP clients start the same command. For a client configured with
+`mcpServers` JSON, the entry looks like:
+
+```json
+{
+  "mcpServers": {
+    "beaver3d": {
+      "command": "C:\\Users\\you\\AppData\\Local\\Programs\\Beaver3D\\Beaver3D.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+**Tools.**
+
+| Tool | What it does |
+| --- | --- |
+| `get_scene` | Scene name and size, models, materials with their main OpenPBR values, lights, camera, output size and last render. |
+| `get_settings` | The 84 catalogued render settings: current value, default, accepted range and meaning, by group (output, sampling, transport, denoise, camera, lighting, environment, display, post, look, preview). |
+| `set_settings` | Change settings by key; `null` restores a default. Values are checked against each setting's type and range, and a batch with any invalid value changes nothing. |
+| `set_camera` | Orbit (yaw, pitch, roll), dolly and pan, absolute or relative. Lens values are settings. |
+| `get_material`, `set_material` | Read or change any OpenPBR input of a material, by index or name. A value multiplies the input's texture, if it has one. |
+| `render`, `get_render`, `cancel_render` | Render with the final-render settings, optionally at another width or sample count for this render only, and return the image with exposure statistics. Renders show in the Render pane. Long renders return progress; `get_render` keeps waiting. |
+| `compare_to_reference` | Mean absolute error per channel, exposure difference in stops, a side-by-side image and a difference heat map against a reference image. Later renders report their error against it. |
+| `load_preset` | Merge a render-settings preset such as `OpenPBR-Playground-Final.json`. |
+| `undo` | Revert the most recent changes made through MCP. |
+| `save_render` | Save the last render as PNG or linear EXR; existing files are kept unless overwriting is asked for. |
+
+Every change appears in the panel's **Activity** list with the client's reason,
+and **Undo** reverts the most recent one. Clear **Allow changes** to keep
+clients to reading and rendering. Changes go into the scene's settings, saved
+with the project; they do not change your Output defaults. Settings that hold
+baked data (display tables, LUTs, the camera record) cannot be set directly;
+choose the ACES or OCIO view once in **Output → Imager** before a client
+switches to it. Studio lights change through settings (intensities, key
+direction, shadow softness) and imported scene lights can be switched off;
+editing individual lights is not available yet.
+
+Each call runs between frames on the UI thread, so keep Beaver3D open while a
+client works. The local connection is protected by a random token in
+`mcp-server.json` in Beaver3D's settings folder, rewritten each time the plugin
+starts.
+
 ### Writing a plugin
 
 Plugins are Rust types compiled into the app; Rust has no stable ABI for loading

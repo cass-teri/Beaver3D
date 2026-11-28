@@ -17,6 +17,7 @@
 //! settings, the camera and the final render, and queues render requests.
 
 mod app;
+pub(crate) mod mcp;
 pub(crate) mod retopology;
 
 use crate::{
@@ -46,6 +47,7 @@ type Constructor = fn() -> Box<dyn Plugin>;
 /// Every plugin the app ships, in menu order.
 const BUILTIN: &[(&Manifest, Constructor)] = &[
     (&retopology::MANIFEST, retopology::create),
+    (&mcp::MANIFEST, mcp::create),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

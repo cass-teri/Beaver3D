@@ -1,5 +1,12 @@
 # Renderer roadmap
 
+## MCP clients
+
+- [x] Add OpenAI Codex alongside the Claude connection options.
+  - [x] Add the panel connection option, development setup command and Codex configuration snippet using the stable bridge outside `rust/target`.
+  - [x] Pass all 24 MCP Rust tests and 3 Python setup tests, build the Windows release in `rust/target/openai-mcp` because the running app locks the default output, and refresh the stable bridge.
+  - [x] Register `beaver3d-dev` in the local Codex MCP configuration; verify the bridge handshake, all 13 advertised tools and live scene access.
+
 ## Open-source release
 
 - [x] Prepare the source repository for GitHub.

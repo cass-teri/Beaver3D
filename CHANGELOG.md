@@ -16,6 +16,9 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 - GPU haze lighting, ground shadows and Painted Cinema lighting no longer trace shadow rays for disabled or unlit studio lights. Naga evaluates both operands of `&&` and `||`, so these tests now use nested branches.
 
 ### Plugins
+
+- Add **OpenAI Codex** to the MCP Server connection options, plus a Codex configuration snippet and `setup_mcp_bridge.py --install-codex` for registering the stable development bridge.
+
 - Add a plugin system. **Plugins** in the top bar turns each built-in plugin on or off; an enabled plugin adds a dockable panel, can poll background work every frame and draw over the 3D view. Its on/off state, settings and panel placement persist in preferences.
 - Add the **Auto Retopology** plugin. It rebuilds the selected model as all quads or even triangles at a target face count, in the background with progress and cancel. Sharp creases, open borders, material borders and UV seams are kept, UVs, second UV sets and vertex colors are transferred, and normals are rebuilt with sharp edges split. The result replaces the model in place with a hidden-line wireframe overlay, exports to OBJ with real quads, and can be reverted to the original.
 - Auto Retopology 1.1:
@@ -27,6 +30,7 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
   - The original model and the rebuilt quads are saved in `.beaver` projects, so **Revert**, **Export OBJ…** and the wireframe still work after reopening a project or appending it to another.
   - Creases shorter than a few output faces, and crease webs caused by surface noise, no longer pin dense geometry.
   - **Show wireframe** sits at the top of the panel and works before a rebuild too, drawing the model's own mesh (split quads as quads) so the starting topology can be compared. Meshes of any size are drawn; large ones are prepared and drawn in the background.
+- Add the **MCP Server** plugin, which lets Claude and other Model Context Protocol clients tune a render by describing it. While it is on, `Beaver3D --mcp` (started by Claude Desktop or Claude Code) forwards tool calls to the running app over a token-protected loopback connection. Tools read the scene, a catalogue of 84 render settings with ranges and meanings, and every OpenPBR input; change settings, the camera, materials and render-settings presets; render at a preview size or the Output size and return the image with exposure and clipping statistics; compare a render with a reference image (error, exposure difference in stops, side-by-side and difference images); and save renders. Every change is listed in the panel with the client's reason and can be undone; **Allow changes** makes the connection read-only. The panel's **Claude Desktop** button installs a Claude Desktop extension (`Beaver3D.mcpb`) and **Claude Code** copies the `claude mcp add` command. Development builds connect through `rust/tools/setup_mcp_bridge.py`, which keeps a copy of the bridge in `rust/.runtime/mcp-bridge` so a running client never blocks the next build.
 - Plugins can read and change render settings, the camera and the key light direction, edit OpenPBR material inputs, and start or cancel final renders at another width or sample count through `Host`.
 - Render regions are stored in output-resolution pixels and scale with renders of another size.
 
