@@ -3,6 +3,7 @@ use crate::{assets::SceneAssets, document::*, shader_presets::ShaderPreset};
 use eframe::egui::{Color32, ColorImage};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod navigation;
 mod occlusion;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1218,7 +1219,7 @@ mod texture_render_tests {
         }
     }
 
-    fn options() -> RenderOptions {
+    pub(super) fn options() -> RenderOptions {
         RenderOptions {
             shader: Default::default(),
             style_strength: 1.,

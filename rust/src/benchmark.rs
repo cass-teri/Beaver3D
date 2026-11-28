@@ -9,6 +9,14 @@ use serde_json::json;
 use std::{hint::black_box, sync::atomic::AtomicBool, time::Instant};
 
 pub fn run(target: usize) -> Result<(), String> {
+    run_inner(target, false)
+}
+
+pub fn raster(target: usize) -> Result<(), String> {
+    run_inner(target, true)
+}
+
+fn run_inner(target: usize, raster_only: bool) -> Result<(), String> {
     if !(100..=10_000_000).contains(&target) {
         return Err("Benchmark count must be 100–10,000,000 triangles".into());
     }
@@ -50,7 +58,7 @@ pub fn run(target: usize) -> Result<(), String> {
             }
         }
     }
-    let doc = Document {
+    let mut doc = Document {
         framing_bounds: None,
         appended_models: Vec::new(),
         format_version: 1,
@@ -65,6 +73,19 @@ pub fn run(target: usize) -> Result<(), String> {
     };
     doc.validate()?;
     let generation_ms = start.elapsed().as_secs_f64() * 1000.;
+    if raster_only {
+        // Match the map-heavy cost of imported assets without external files.
+        let checker = crate::assets::checker_input()?;
+        for key in [
+            "base_color",
+            "base_metalness",
+            "specular_roughness",
+            "geometry_normal",
+            "geometry_opacity",
+        ] {
+            doc.materials[0]["inputs"][key] = checker.clone();
+        }
+    }
     let assets = SceneAssets::new(&doc);
     let options = RenderOptions {
         shader: Default::default(),
@@ -118,6 +139,27 @@ pub fn run(target: usize) -> Result<(), String> {
         frames.push(start.elapsed().as_secs_f64() * 1000.);
     }
     frames.sort_by(f64::total_cmp);
+    if raster_only {
+        let mut timings = Vec::new();
+        for size in [[800, 600], [400, 300]] {
+            let mut fast = Vec::new();
+            for i in 0..5 {
+                camera.yaw = 0.55 + i as f32 * 0.05;
+                let start = Instant::now();
+                black_box(viewport::navigation::render(
+                    &doc, &camera, size[0], size[1], &options, &assets,
+                ));
+                fast.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            fast.sort_by(f64::total_cmp);
+            timings.push(json!({"size":size,"medianMs":fast[2],"worstMs":fast[4],"medianFps":1000./fast[2],"speedup":frames[2]/fast[2]}));
+        }
+        println!(
+            "{}",
+            json!({"triangles":doc.triangles.len(),"textureBindings":5,"legacySize":[800,600],"legacyMedianMs":frames[2],"legacyWorstMs":frames[4],"navigation":timings})
+        );
+        return Ok(());
+    }
     let cancel = AtomicBool::new(false);
     let start = Instant::now();
     let scene = TraceScene::new(&doc, assets, &cancel).ok_or("Scene preparation cancelled")?;

@@ -224,12 +224,18 @@ impl Document {
     pub fn geometry_bounds(&self) -> (V3, f32) {
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
+        // Navigation/picking/overlays ask for bounds repeatedly. Decode these
+        // material flags once, rather than doing JSON lookups per triangle.
+        let excluded: Vec<_> = self
+            .materials
+            .iter()
+            .map(|material| {
+                material["beaverAnalyticLight"].as_bool().unwrap_or(false)
+                    || crate::plates::is_plate(material)
+            })
+            .collect();
         for t in &self.triangles {
-            if self.materials[t.material]["beaverAnalyticLight"]
-                .as_bool()
-                .unwrap_or(false)
-                || crate::plates::is_plate(&self.materials[t.material])
-            {
+            if excluded[t.material] {
                 continue;
             }
             for p in t.positions {

@@ -285,6 +285,12 @@ deliverables remain unchecked below. See [GPU validation notes](rust/benchmarks/
 
 ### Measurement and viewport responsiveness
 
+- [x] Make the CPU raster viewport prioritize camera and lighting interaction over appearance.
+  - [x] Bound the longest preview axis to 400 pixels (256 during progressive import), resolve visibility across up to four CPU workers before shading, prepare material values once, and remove per-triangle JSON lookups from bounds calculations.
+  - [x] Keep all geometry, near-plane intersections, base/emission textures, cutouts, image cards, camera framing and editable lights. Use basic shading and six cached environment samples; omit normal/roughness/metallic maps, glossy environment sampling, contact occlusion and artistic finish effects from navigation.
+  - [x] Pass 28 focused viewport, geometry/project and image-layer checks. On Windows/Ryzen 7 9800X3D, measure a five-view textured 679,778-triangle torus: legacy 800×600 median 182.82 ms; fast 800×600 26.20 ms; default 400×300 16.26 ms (11.25× faster). These are raster-call times, excluding UI/upload/display. See [navigation measurements](rust/benchmarks/navigation.md).
+  - [x] Build the Windows release and refresh the stable MCP bridge. Reopen the rebuilt app to activate the navigation renderer; MCP has no application-relaunch operation.
+
 - [ ] Add repeatable end-to-end renderer benchmarks. The [current harness](rust/src/benchmark.rs#L110) times five raster views, CPU scene preparation, and one CPU sample.
   - [ ] Keep the torus size sweep and add a Studio Robot orbit, a textured HDR scene, and an emissive or glass scene. Record release build, device, resolution, seeds, samples, bounces, and enabled effects.
   - [ ] Record median and 95th-percentile navigation frame times, cold and warm time to first traced image, steady-state samples per second, and final render time. Break down preparation, upload, dispatch, readback, reconstruction, and encoding. Record peak memory and transferred bytes alongside timings.

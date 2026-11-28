@@ -1008,16 +1008,17 @@ impl eframe::App for BeaverApp {
                         self.unsaved = true;
                     }
                 }
-                // Bound preview work independently of window DPI; PNG export uses full output resolution.
-                let max_width = if self.usd_backup.is_some() { 480 } else { 800 };
-                let w = (rect.width() as usize).clamp(1, max_width);
-                let h = ((w as f32 * rect.height() / rect.width().max(1.)) as usize).clamp(1, 900);
+                // Navigation prioritizes input latency; bound both axes, including portrait views.
+                let [w, h] = navigation::size(
+                    [rect.width(), rect.height()],
+                    if self.usd_backup.is_some() { 256 } else { 400 },
+                );
                 if self.texture.as_ref().is_some_and(|t| t.size() != [w, h]) {
                     self.dirty = true;
                 }
                 if self.dirty || self.texture.is_none() {
                     self.reset_refinement();
-                    let image = render(
+                    let image = navigation::render(
                         &self.doc,
                         &self.camera,
                         w,
@@ -1168,7 +1169,9 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if matches!(
         args.get(1).map(String::as_str),
-        Some("--render-worker" | "--benchmark-usd" | "--benchmark" | "--mcp")
+        Some(
+            "--render-worker" | "--benchmark-usd" | "--benchmark" | "--benchmark-raster" | "--mcp"
+        )
     ) {
         process::attach_parent_console();
     }
@@ -1197,12 +1200,21 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    if args.get(1).map(String::as_str) == Some("--benchmark") {
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("--benchmark" | "--benchmark-raster")
+    ) {
         let result = args
             .get(2)
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| "Usage: beaver3d-rust --benchmark TRIANGLES".to_owned())
-            .and_then(benchmark::run);
+            .and_then(|target| {
+                if args[1] == "--benchmark-raster" {
+                    benchmark::raster(target)
+                } else {
+                    benchmark::run(target)
+                }
+            });
         if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prioritize raster viewport navigation speed: cap the longest axis at 400 pixels (256 during progressive import), resolve visibility before shading, prepare material values once per frame, and use basic diffuse/highlight lighting with six cached environment samples. Retain all geometry, base/emission textures, cutouts, image cards and editable lights; skip normal/roughness/metallic maps, environment reflections, contact occlusion and artistic finish effects. Clip near-plane intersections for close camera positioning. Idle path tracing and final renders keep their existing quality.
+
 - Match Fermium-Ooze's SpaceMouse axis directions and camera-local free flight. Look around without orbiting the subject, fly through and beyond it, and hold middle mouse for roll. Preserve the translated camera in projects, CPU/GPU renders, motion blur, image layers, picking, and plugin overlays.
 
 - Enable six-axis SpaceMouse viewport navigation on Windows through Raw Input, alongside existing macOS driver support. Handle split/combined motion reports, hot-plugging, elapsed-time scaling, and stale-input cleanup; pause navigation when the viewport is hidden, the app loses focus, text is being edited, or geometry is being dragged or loaded.

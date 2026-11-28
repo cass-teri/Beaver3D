@@ -1,0 +1,39 @@
+{
+  "legacyMedianMs": 182.81539999999998,
+  "legacySize": [
+    800,
+    600
+  ],
+  "legacyWorstMs": 183.0641,
+  "navigation": [
+    {
+      "medianFps": 38.17172696527137,
+      "medianMs": 26.1974,
+      "size": [
+        800,
+        600
+      ],
+      "speedup": 6.97837953384687,
+      "worstMs": 26.8233
+    },
+    {
+      "medianFps": 61.51309921447773,
+      "medianMs": 16.2567,
+      "size": [
+        400,
+        300
+      ],
+      "speedup": 11.24554183813443,
+      "worstMs": 16.8686
+    }
+  ],
+  "textureBindings": 5,
+  "triangles": 679778,
+  "date": "2026-11-28",
+  "platform": "Windows x64",
+  "cpu": "AMD Ryzen 7 9800X3D",
+  "profile": "release",
+  "framesPerVariant": 5,
+  "visibilityWorkers": 4,
+  "note": "Synthetic textured torus; raster call only, excludes editor, upload and display; legacy uses optimized bounds too."
+}

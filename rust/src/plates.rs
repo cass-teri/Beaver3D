@@ -434,6 +434,12 @@ mod tests {
         assert_eq!(behind.pixels[center].g(), 0);
         assert_eq!(behind.pixels[corner].a(), 128);
         assert!(behind.pixels[corner].r() > 100);
+        let navigation =
+            |doc: &Document| viewport::navigation::render(doc, &camera, 64, 64, &options, &assets);
+        let navigation_behind = navigation(&document);
+        assert_eq!(navigation_behind.pixels[center].g(), 0);
+        assert_eq!(navigation_behind.pixels[corner].a(), 128);
+        assert!(navigation_behind.pixels[corner].r() > 100);
 
         let layer = models::all(&document)
             .into_iter()
@@ -447,6 +453,9 @@ mod tests {
         let front = raster(&document);
         assert!(front.pixels[center].g() > 100);
         assert_eq!(front.pixels[center].a(), 255);
+        let navigation_front = navigation(&document);
+        assert!(navigation_front.pixels[center].g() > 100);
+        assert_eq!(navigation_front.pixels[center].a(), 255);
         let orbit = Camera {
             yaw: 0.3,
             ..camera.clone()
