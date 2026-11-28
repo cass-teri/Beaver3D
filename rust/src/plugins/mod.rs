@@ -75,6 +75,19 @@ impl PluginId {
 }
 
 pub(crate) trait Plugin {
+    fn application_result(&mut self, _tool: &str, _result: &Result<Value, String>) {}
+    fn control(
+        &mut self,
+        _action: &str,
+        _args: &Value,
+        _host: &mut Host<'_>,
+    ) -> Result<Value, String> {
+        Err("This plugin does not provide that operation.".into())
+    }
+
+    fn state(&self) -> Value {
+        self.settings()
+    }
     /// Restore settings saved by [`Plugin::settings`]. Unknown or missing
     /// fields must fall back to defaults.
     fn load_settings(&mut self, _settings: &Value) {}
@@ -111,6 +124,7 @@ pub(crate) struct Host<'a> {
     scene_changed: bool,
     view_changed: bool,
     render: Option<RenderCommand>,
+    application_calls: Vec<mcp::server::Call>,
 }
 
 /// Render settings, camera and final render of the app, lent for one call.
@@ -157,6 +171,7 @@ pub(crate) enum RenderCommand {
 
 /// What a plugin call changed, applied by the app afterwards.
 pub(crate) struct HostChanges {
+    pub(crate) application_calls: Vec<mcp::server::Call>,
     pub(crate) status: Option<String>,
     pub(crate) scene_changed: bool,
     /// Settings, camera or material values changed: redraw and mark unsaved.
@@ -166,7 +181,7 @@ pub(crate) struct HostChanges {
 
 /// Settings the app derives or stores as baked data. They change through
 /// their own controls, or (the camera and key direction) dedicated calls.
-pub(crate) const MANAGED_SETTINGS: [&str; 11] = [
+pub(crate) const MANAGED_SETTINGS: [&str; 10] = [
     "rustCamera",
     "lighting",
     "rustAcesDisplay",
@@ -177,7 +192,6 @@ pub(crate) const MANAGED_SETTINGS: [&str; 11] = [
     "sceneEnvironmentTransform",
     "sceneCameras",
     "beaverPreset",
-    "rustPaintedCinemaLayers",
 ];
 
 /// The pseudo-setting that carries the studio key light direction.
@@ -201,6 +215,7 @@ impl<'a> Host<'a> {
             scene_changed: false,
             view_changed: false,
             render: None,
+            application_calls: Vec::new(),
         }
     }
 
@@ -212,6 +227,7 @@ impl<'a> Host<'a> {
 
     pub(crate) fn finish(self) -> HostChanges {
         HostChanges {
+            application_calls: self.application_calls,
             status: self.status,
             scene_changed: self.scene_changed,
             view_changed: self.view_changed,
@@ -231,6 +247,10 @@ impl<'a> Host<'a> {
     /// The scene's render settings.
     pub(crate) fn settings(&self) -> Option<&Value> {
         self.studio.as_ref().map(|studio| &*studio.settings)
+    }
+
+    pub(crate) fn request_application(&mut self, call: mcp::server::Call) {
+        self.application_calls.push(call);
     }
 
     pub(crate) fn camera(&self) -> Option<&Camera> {
@@ -299,7 +319,7 @@ impl<'a> Host<'a> {
             }
             previous.push((
                 key.clone(),
-                studio.settings.get(key).cloned().unwrap_or(Value::Null),
+                crate::setting_value(studio.settings, key).clone(),
             ));
             crate::apply_setting(studio.settings, key, value.clone());
         }
@@ -348,7 +368,7 @@ impl<'a> Host<'a> {
             return Err(format!("There is no material {material}."));
         };
         if current["beaverEditorLight"].is_object() || current["beaverAnalyticLight"] == true {
-            return Err("Lights are changed in the Lighting panel, not as materials.".into());
+            return Err("Use the edit_light MCP tool to change lights.".into());
         }
         if !crate::assets::SURFACE_MAPS
             .iter()
@@ -734,6 +754,9 @@ pub(crate) struct Plugins {
 }
 
 impl Plugins {
+    pub(crate) fn mcp_state(&self) -> Value {
+        json!(self.entries.iter().map(|e|json!({"id":e.id.as_str(),"name":e.id.manifest().name,"enabled":e.enabled,"settings":e.plugin.settings(),"state":e.plugin.state()})).collect::<Vec<_>>())
+    }
     /// Instantiate every built-in plugin and apply stored state:
     /// `{"enabled": [ids], "settings": {id: value}}`.
     pub(crate) fn load(stored: Option<&Value>) -> Self {

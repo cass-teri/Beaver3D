@@ -426,8 +426,10 @@ class Importer:
                             relative,_=self.xforms.ComputeRelativeTransform(child,root)
                             record=self.mesh(child,relative*transforms[index]*parent,path+'/instance_'+str(index)+str(child.GetPath().MakeRelativePath(root.GetPath())))
                             if record: self.prims.append({**record,'parent':path,'name':'Instance '+str(index),'type':'MeshInstance','visible':True})
-            elif render and prim.IsA(UsdGeom.Camera):
-                camera=UsdGeom.Camera(prim);self.cameras.append({'path':path,'name':str(prim.GetName()),'worldTransform':node['worldTransform'],'focalLength':float(camera.GetFocalLengthAttr().Get(self.time)),'verticalAperture':float(camera.GetVerticalApertureAttr().Get(self.time)),'projection':str(camera.GetProjectionAttr().Get(self.time)),'focusDistance':float(camera.GetFocusDistanceAttr().Get(self.time)),'fStop':float(camera.GetFStopAttr().Get(self.time))})
+            elif not in_prototype and prim.IsA(UsdGeom.Camera):
+                # Visibility controls renderable geometry, not whether an authored
+                # camera can be selected by the UI or an MCP client.
+                camera=UsdGeom.Camera(prim);self.cameras.append({'path':path,'name':str(prim.GetName()),'visible':visible,'worldTransform':node['worldTransform'],'focalLength':float(camera.GetFocalLengthAttr().Get(self.time)),'verticalAperture':float(camera.GetVerticalApertureAttr().Get(self.time)),'projection':str(camera.GetProjectionAttr().Get(self.time)),'focusDistance':float(camera.GetFocusDistanceAttr().Get(self.time)),'fStop':float(camera.GetFStopAttr().Get(self.time))})
             elif render and prim.GetTypeName().endswith('Light'):
                 self.lights.append({'path':path,'type':str(prim.GetTypeName()),'worldTransform':node['worldTransform']})
                 self.finite_light(prim)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expand MCP from 13 to 27 tools, covering project files, authored cameras, lights, environments/AO, model transforms and image layers, texture maps/light linking, color management, presets, animation, sequence and deep/layered EXR export, and plugin/retopology jobs without file dialogs or desktop input. Add application status/progress, setting-coverage regression checks, and retain invisible authored USD cameras. Correct the bundled Playground render preset's metadata and preserve authored camera/lighting when applying it.
+
 - With **Glass caustics** off and **Translucent shadows** on (the defaults), renders no longer sparkle near glass. Diffuse surfaces and media now receive light through glass and clear translucent surfaces only through straight-through shadow rays, which carry the whole translucent share. Light found by chance through refraction or off mirror-smooth surfaces is left out, as with caustics off in Arnold. Before, light through slightly rough glass was counted twice: once by shadow rays and once by paths that hit a light through the glass. That added 25–55% extra light through roughness 0.15–0.3 glass and single samples up to 110 times the pixel mean, which the denoiser spread into soft coloured dots. Diffuse light through thin translucent shells, such as lampshades and the Playground figurine, is unchanged. Turn off Translucent shadows to path trace caustics instead. CPU and GPU tracers.
 
 - Windows shortcuts open only the application window. Background import, color-management, rendering and export helpers run without opening console windows.

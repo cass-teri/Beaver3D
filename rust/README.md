@@ -946,7 +946,10 @@ style split makes everything quads.
 Lets Claude, OpenAI Codex, or any [Model Context Protocol](https://modelcontextprotocol.io)
 client, tune a render with you: it reads the scene and settings, changes
 settings, materials and the camera, renders, looks at the result and compares it
-with a reference image. Turn on **Plugins → MCP Server**; it listens only on
+with a reference image. Its application tools also control project files, authored
+cameras, lights, environments, textures, animation, export and plugin jobs without
+desktop input. See the [complete MCP workflow guide](../docs/MCP.md).
+Turn on **Plugins → MCP Server**; it listens only on
 this computer (`127.0.0.1`) and only while it is on.
 
 **Connect a client.** The panel's **Claude Desktop** button writes a Claude
@@ -1009,25 +1012,29 @@ Other MCP clients start the same command. For a client configured with
 | Tool | What it does |
 | --- | --- |
 | `get_scene` | Scene name and size, models, materials with their main OpenPBR values, lights, camera, output size and last render. |
-| `get_settings` | The 84 catalogued render settings: current value, default, accepted range and meaning, by group (output, sampling, transport, denoise, camera, lighting, environment, display, post, look, preview). |
+| `get_settings` | Catalogued render settings: current value, default, accepted range and meaning, by group (output, sampling, transport, denoise, camera, lighting, environment, display, post, look, preview). |
 | `set_settings` | Change settings by key; `null` restores a default. Values are checked against each setting's type and range, and a batch with any invalid value changes nothing. |
 | `set_camera` | Orbit (yaw, pitch, roll), dolly and pan, absolute or relative. Lens values are settings. |
 | `get_material`, `set_material` | Read or change any OpenPBR input of a material, by index or name. A value multiplies the input's texture, if it has one. |
 | `render`, `get_render`, `cancel_render` | Render with the final-render settings, optionally at another width or sample count for this render only, and return the image with exposure statistics. Renders show in the Render pane. Long renders return progress; `get_render` keeps waiting. |
 | `compare_to_reference` | Mean absolute error per channel, exposure difference in stops, a side-by-side image and a difference heat map against a reference image. Later renders report their error against it. |
 | `load_preset` | Merge a render-settings preset such as `OpenPBR-Playground-Final.json`. |
-| `undo` | Revert the most recent changes made through MCP. |
+| `undo` | Revert recent value edits made with settings/camera/material/preset tools. |
 | `save_render` | Save the last render as PNG or linear EXR; existing files are kept unless overwriting is asked for. |
+| `get_application_state` | App status, warnings, devices, authored cameras, full light/model data, display choices and job progress. |
+| `project`, `studio_preset` | Open/append/save projects, cancel imports, reevaluate USD frame/variants, persist output defaults, save/load presets and manage lighting presets. |
+| `scene_camera`, `environment`, `edit_light`, `edit_model` | Authored camera selection and motion captures, environment/AO loading, individual light editing, model transforms and image layers. |
+| `material_texture`, `material_properties`, `display_transform` | Texture assignment/UV configuration, light linking and names, ACES/OCIO initialization and LUT loading. |
+| `animation`, `export_sequence`, `render_export`, `plugin` | Timeline/track/playback control, frame sequences and GIF/MP4 encoding, deep/layered EXR rendering, plugin and retopology jobs. |
 
-Every change appears in the panel's **Activity** list with the client's reason,
-and **Undo** reverts the most recent one. Clear **Allow changes** to keep
-clients to reading and rendering. Changes go into the scene's settings, saved
-with the project; they do not change your Output defaults. Settings that hold
-baked data (display tables, LUTs, the camera record) cannot be set directly;
-choose the ACES or OCIO view once in **Output → Imager** before a client
-switches to it. Studio lights change through settings (intensities, key
-direction, shadow softness) and imported scene lights can be switched off;
-editing individual lights is not available yet.
+Operations appear in the panel's **Activity** list with the client's reason and
+errors. **Undo** reverts value edits; successful application operations clear
+that history because they can replace scene data or material indices. Save a
+project checkpoint before structural edits. Clear **Allow changes** to keep
+clients to reading and rendering. Scene settings are saved with the project;
+`project` action `save_defaults` explicitly persists Output defaults. Managed
+data such as display tables, LUTs and camera records uses dedicated MCP tools.
+`display_transform` prepares ACES/OCIO without first initializing a panel.
 
 Each call runs between frames on the UI thread, so keep Beaver3D open while a
 client works. The local connection is protected by a random token in

@@ -62,6 +62,9 @@ pub(super) enum Kind {
     /// `[x, y, width, height]` in final-output pixels, or null.
     Region,
     Text,
+    NumberArray(usize, f64, f64),
+    IntegerChoice(&'static [u32]),
+    Object,
 }
 
 pub(super) struct Entry {
@@ -91,6 +94,302 @@ macro_rules! entry {
 }
 
 pub(super) const ENTRIES: &[Entry] = &[
+    entry!(
+        "cameraApertureScale",
+        Camera,
+        Number(0.000000001, 1e6),
+        "0.001",
+        "World-unit scale of the physical camera aperture."
+    ),
+    entry!(
+        "rustCameraFilmScale",
+        Camera,
+        Number(0.000001, 1e6),
+        "1",
+        "Film aperture scale imported with the authored camera."
+    ),
+    entry!(
+        "rustCameraMotionBlur",
+        Camera,
+        Bool,
+        "false",
+        "Interpolate from the scene_camera capture_shutter reference."
+    ),
+    entry!(
+        "rustShutterOpen",
+        Camera,
+        Number(0., 1.),
+        "0",
+        "Opening fraction of captured camera/geometry motion."
+    ),
+    entry!(
+        "rustShutterClose",
+        Camera,
+        Number(0., 1.),
+        "1",
+        "Closing fraction; renderer clamps it above shutter open."
+    ),
+    entry!(
+        "rustStereoSeparation",
+        Camera,
+        Number(0., 1e6),
+        "0.065",
+        "Stereo eye separation in scene units."
+    ),
+    entry!(
+        "rustStereoConvergence",
+        Camera,
+        Number(0.000001, 1e10),
+        "null",
+        "Stereo convergence distance; defaults to the current camera distance."
+    ),
+    entry!(
+        "rustAoDistance",
+        Transport,
+        Number(0.0001, 1e6),
+        "1",
+        "Ambient occlusion ray distance for the direct kernel."
+    ),
+    entry!(
+        "rustDirectGi",
+        Transport,
+        Choice(&["none", "ao", "diffuse"]),
+        "\"none\"",
+        "Direct lighting global illumination approximation."
+    ),
+    entry!(
+        "causticPhotonDepth",
+        Transport,
+        Integer(1., 128.),
+        "null",
+        "Photon path depth; defaults to the bounce count."
+    ),
+    entry!(
+        "rustPmcExploration",
+        Transport,
+        Integer(1., 16.),
+        "2",
+        "PMC local mutation attempts per pixel per pass."
+    ),
+    entry!(
+        "rustPmcDirectImportance",
+        Transport,
+        Number(0., 1.),
+        "0.5",
+        "PMC direct lighting importance."
+    ),
+    entry!(
+        "rustPmcMaxRejects",
+        Transport,
+        Integer(1., 16.),
+        "4",
+        "PMC consecutive rejection limit."
+    ),
+    entry!(
+        "rustDenoisePasses",
+        Denoise,
+        Bool,
+        "false",
+        "Denoise separated lighting passes."
+    ),
+    entry!(
+        "rustExportPathTracing",
+        Output,
+        Bool,
+        "true",
+        "Use path tracing for final image export."
+    ),
+    entry!(
+        "rustRenderBackend",
+        Sampling,
+        Text,
+        "\"auto\"",
+        "auto, cpu, all-gpus, or a device id from get_application_state status."
+    ),
+    entry!(
+        "rustRenderKernel",
+        Sampling,
+        Choice(KERNELS),
+        "\"path\"",
+        "Shared render kernel; preview/final overrides take precedence."
+    ),
+    entry!(
+        "rustInfoChannel",
+        Output,
+        Choice(&[
+            "normals", "uv", "depth", "motion", "object", "material", "noise"
+        ]),
+        "\"normals\"",
+        "Info diagnostic output channel."
+    ),
+    entry!(
+        "rustInfoDepthRange",
+        Output,
+        Number(0.000001, 1e12),
+        "null",
+        "Info depth display range; defaults to four scene extents."
+    ),
+    entry!(
+        "rustRenderLayer",
+        Output,
+        Text,
+        "null",
+        "Render only this named USD layer; null renders every layer."
+    ),
+    entry!(
+        "rustDeepSamples",
+        Output,
+        Integer(1., 64.),
+        "8",
+        "Deep EXR samples per pixel."
+    ),
+    entry!(
+        "rustDeepMergeTolerance",
+        Output,
+        Number(0., 1e6),
+        "0.001",
+        "Deep sample depth merge tolerance."
+    ),
+    entry!(
+        "rustPaintedCinemaLinearOutput",
+        Look,
+        Bool,
+        "false",
+        "Retain linear Painted Cinema output for EXR export."
+    ),
+    entry!(
+        "rustPaintedCinemaPass",
+        Look,
+        Integer(0., 11.),
+        "0",
+        "Painted Cinema pass: 0 composite; 1..8 layers; 9 base color; 10 shadow; 11 reflection."
+    ),
+    entry!(
+        "rustPaintedCinemaPigment",
+        Look,
+        Number(0., 1.),
+        "0.35",
+        "Painted Cinema pigment strength."
+    ),
+    entry!(
+        "rustPaintedCinemaShadows",
+        Look,
+        Color,
+        "[0.68,0.77,1.0]",
+        "Painted Cinema shadow tint."
+    ),
+    entry!(
+        "rustPaintedCinemaHighlights",
+        Look,
+        Color,
+        "[1.0,0.91,0.76]",
+        "Painted Cinema highlight tint."
+    ),
+    entry!(
+        "rustPaintedCinemaLayers",
+        Look,
+        NumberArray(8, 0., 4.),
+        "[1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0]",
+        "Linear gains for the eight Painted Cinema layers."
+    ),
+    entry!(
+        "rustToonShadowAmbient",
+        Look,
+        Number(0., 2.),
+        "1",
+        "Ambient response of toon shadows."
+    ),
+    entry!(
+        "rustAdaptiveExposure",
+        Sampling,
+        Number(-16., 16.),
+        "0",
+        "Expected adaptive-sampling display exposure."
+    ),
+    entry!(
+        "rustAdaptiveGroup",
+        Sampling,
+        IntegerChoice(&[1, 2, 4]),
+        "2",
+        "Adaptive pixel grouping edge."
+    ),
+    entry!(
+        "rustAdaptiveLodBias",
+        Transport,
+        Number(-3., 3.),
+        "null",
+        "Geometry LOD bias applied at scene import/reevaluation."
+    ),
+    entry!(
+        "rustMaxSubdivisionLevel",
+        Transport,
+        Integer(0., 3.),
+        "3",
+        "Subdivision cap applied on import/reevaluation."
+    ),
+    entry!(
+        "rustUdimTileSize",
+        Transport,
+        IntegerChoice(&[1024, 2048, 4096]),
+        "2048",
+        "UDIM texture tile resolution on import/reevaluation."
+    ),
+    entry!(
+        "rustGpuBudgetMiB",
+        Sampling,
+        Integer(0., 65536.),
+        "0",
+        "Per-device GPU buffer budget; zero uses automatic limits."
+    ),
+    entry!(
+        "rustWorkChunk",
+        Sampling,
+        IntegerChoice(&[0, 16, 32, 64, 128, 256, 512, 1024]),
+        "0",
+        "Work tile edge; zero chooses automatically."
+    ),
+    entry!(
+        "rustPreviewBackend",
+        Preview,
+        Text,
+        "null",
+        "Preview backend override; null uses shared backend. Device ids are listed in get_application_state."
+    ),
+    entry!(
+        "rustVolumeDistance",
+        Transport,
+        Number(0.05, 16.),
+        "4",
+        "Normalized haze integration distance."
+    ),
+    entry!(
+        "rustVolumeStep",
+        Transport,
+        Number(0.01, 16.),
+        "4",
+        "Normalized haze integration step size."
+    ),
+    entry!(
+        "rustVolumeLightSamples",
+        Transport,
+        Integer(1., 8.),
+        "1",
+        "Direct-light samples per haze integration step."
+    ),
+    entry!(
+        "rustPreviewPresets",
+        Preview,
+        Object,
+        "{}",
+        "Named viewport renderer presets; objects of setting keys and values."
+    ),
+    entry!(
+        "rustFinalPresets",
+        Output,
+        Object,
+        "{}",
+        "Named final renderer presets; objects of setting keys and values."
+    ),
     // Output
     entry!(
         "resolution",
@@ -188,8 +487,8 @@ pub(super) const ENTRIES: &[Entry] = &[
         "rustFinalBackend",
         Sampling,
         Text,
-        "\"auto\"",
-        "Final render device: auto, cpu, all-gpus, or a GPU id listed in the Output panel."
+        "null",
+        "Final render backend override; null uses rustRenderBackend. Device ids are listed by get_application_state."
     ),
     entry!(
         "rustAdaptiveSampling",
@@ -717,6 +1016,9 @@ impl Entry {
             Color => "linear [r, g, b]".into(),
             Region => "[x, y, width, height] or null".into(),
             Text => "text".into(),
+            NumberArray(len, min, max) => format!("{len} numbers {}", range(min, max)),
+            IntegerChoice(options) => format!("integer from {options:?}"),
+            Object => "JSON object".into(),
         };
         let default = self.default_value();
         let default = if default.is_null() {
@@ -750,6 +1052,33 @@ impl Entry {
             Ok(n)
         };
         match self.kind {
+            IntegerChoice(options) => value
+                .as_u64()
+                .filter(|n| u32::try_from(*n).is_ok_and(|n| options.contains(&n)))
+                .map(|_| value.clone())
+                .ok_or_else(|| format!("{key} must be one of {options:?}.")),
+            Object => {
+                if value.is_object() {
+                    Ok(value.clone())
+                } else {
+                    Err(format!("{key} must be an object."))
+                }
+            }
+            NumberArray(len, min, max) => {
+                if value.as_array().is_some_and(|a| {
+                    a.len() == len
+                        && a.iter().all(|v| {
+                            v.as_f64()
+                                .is_some_and(|v| v.is_finite() && (min..=max).contains(&v))
+                        })
+                }) {
+                    Ok(value.clone())
+                } else {
+                    Err(format!(
+                        "{key} must contain {len} numbers between {min} and {max}."
+                    ))
+                }
+            }
             Number(min, max) => number(min, max).map(|n| json!(n)),
             Integer(min, max) => number(min, max).map(|n| json!(n.round() as i64)),
             Bool => value
@@ -844,6 +1173,53 @@ pub(super) fn summarize(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_render_setting_keys_have_mcp_controls() {
+        // Catch newly added controls that would otherwise require desktop input.
+        for source in [
+            include_str!("../../render_controls.rs"),
+            include_str!("../../panels.rs"),
+            include_str!("../../main.rs"),
+            include_str!("../../workspace.rs"),
+        ] {
+            for key in source.split('"').skip(1).step_by(2) {
+                if key.starts_with("rust")
+                    && key.as_bytes().get(4).is_some_and(u8::is_ascii_uppercase)
+                    && key.bytes().all(|c| c.is_ascii_alphanumeric())
+                {
+                    assert!(
+                        find(key).is_some() || crate::plugins::MANAGED_SETTINGS.contains(&key),
+                        "{key} needs an MCP setting or dedicated managed-data tool"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn painted_cinema_defaults_match_renderer() {
+        let defaults = crate::shader_presets::PaintedCinema::default();
+        for (key, expected) in [
+            ("rustPaintedCinemaShadows", json!(defaults.shadows)),
+            ("rustPaintedCinemaHighlights", json!(defaults.highlights)),
+            ("rustPaintedCinemaPigment", json!(defaults.pigment)),
+            ("rustPaintedCinemaLayers", json!(defaults.layers)),
+        ] {
+            assert_eq!(
+                tidy(&find(key).unwrap().default_value()),
+                tidy(&expected),
+                "{key}"
+            );
+        }
+        assert!(
+            find("rustPaintedCinemaPass")
+                .unwrap()
+                .check(&json!(crate::shader_presets::PaintedCinema::LAST_PASS))
+                .is_ok()
+        );
+        assert!(find("rustWorkChunk").unwrap().check(&json!(33)).is_err());
+    }
 
     #[test]
     fn catalogue_keys_are_unique_defaults_parse_and_fit_their_kind() {

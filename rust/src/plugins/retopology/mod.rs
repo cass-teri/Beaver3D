@@ -652,6 +652,79 @@ fn write_obj(
 }
 
 impl Plugin for Retopology {
+    fn state(&self) -> Value {
+        serde_json::json!({"message":self.message,"job":self.job.as_ref().map(|j|serde_json::json!({"model":j.model,"progress":j.progress.lock().ok().map(|p|p.clone())}))})
+    }
+
+    fn control(
+        &mut self,
+        action: &str,
+        args: &Value,
+        host: &mut Host<'_>,
+    ) -> Result<Value, String> {
+        use super::mcp::application::path;
+        if action == "cancel" {
+            self.cancel();
+            return Ok(self.state());
+        }
+        let id = args["model"].as_u64().ok_or("model must be an id.")?;
+        let model = find_model(host.document(), id).ok_or("Model not found.")?;
+        match action {
+            "start" => {
+                if self.job.is_some() {
+                    return Err("Retopology is already running.".into());
+                }
+                self.start(host, &model);
+                if self.job.is_none() {
+                    return Err(self
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "Retopology did not start.".into()));
+                }
+            }
+            "revert" => {
+                if self.job.is_some() {
+                    return Err("Cancel retopology first.".into());
+                }
+                host.revert_rebuilt(id)?;
+                self.checked = (0, 0, 0);
+            }
+            "export" => {
+                let output = path(args, "path")?;
+                if output.extension().and_then(|s| s.to_str()) != Some("obj") {
+                    return Err("Use an .obj output path.".into());
+                }
+                let record = self
+                    .record(host.document(), id)
+                    .ok_or("Model has no rebuilt mesh to export.")?;
+                let names = rebuilt::model_slots(host.document(), id)
+                    .iter()
+                    .map(|&i| {
+                        host.document().materials[i]["name"]
+                            .as_str()
+                            .unwrap_or("Surface")
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>();
+                let temp = tempfile::NamedTempFile::new_in(
+                    output.parent().ok_or("Output parent required.")?,
+                )
+                .map_err(|e| e.to_string())?;
+                write_obj(
+                    temp.path(),
+                    &record.mesh,
+                    &record.positions(&model),
+                    &model.name,
+                    &names,
+                )
+                .map_err(|e| e.to_string())?;
+                temp.persist_noclobber(&output).map_err(|e| e.to_string())?;
+            }
+            _ => return Err("Unknown retopology action.".into()),
+        }
+        Ok(self.state())
+    }
+
     fn load_settings(&mut self, settings: &Value) {
         self.settings = serde_json::from_value::<Settings>(settings.clone())
             .unwrap_or_default()

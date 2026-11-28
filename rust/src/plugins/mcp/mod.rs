@@ -6,13 +6,15 @@
 //! [`server`]). MCP clients start `Beaver3D --mcp` ([`bridge`]), which speaks
 //! MCP over stdio and forwards each tool call here. Calls run on the UI
 //! thread through [`Host`], so they follow the same rules as the panels.
-//! Every change is logged in the panel and can be undone.
+//! Every operation is logged. Value edits support undo; application operations
+//! use project checkpoints and clear potentially stale value undo history.
 
+pub(crate) mod application;
 pub(crate) mod bridge;
 mod catalog;
 mod extension;
 mod images;
-mod server;
+pub(crate) mod server;
 pub(crate) mod tools;
 
 use super::{Host, LIGHT_ANGLE, MANAGED_SETTINGS, Manifest, Plugin, RenderRequest};
@@ -34,10 +36,10 @@ use std::{
 pub(crate) const MANIFEST: Manifest = Manifest {
     id: "mcp_server",
     name: "MCP Server",
-    version: "1.0.0",
-    description: "Let Claude, OpenAI Codex and other MCP clients adjust render settings, materials and \
-                  the camera, render, and see the results. Every change is logged here \
-                  and can be undone.",
+    version: "1.1.0",
+    description: "Let Claude, OpenAI Codex and other MCP clients control scene files, cameras, lights, \
+                  materials, rendering, animation, export and plugins without desktop input. \
+                  Operations are logged; value edits support undo.",
     icon: Icon::Mcp,
 };
 
@@ -144,6 +146,16 @@ struct McpServer {
 }
 
 impl Plugin for McpServer {
+    fn application_result(&mut self, tool: &str, result: &Result<Value, String>) {
+        match result {
+            Ok(_) if tool != "get_application_state" => {
+                self.history.clear();
+                self.note(format!("{tool}: completed"), false);
+            }
+            Err(error) => self.note(format!("{tool}: {error}"), true),
+            _ => {}
+        }
+    }
     fn load_settings(&mut self, settings: &Value) {
         self.settings = serde_json::from_value(settings.clone()).unwrap_or_default();
     }
@@ -277,6 +289,24 @@ impl McpServer {
             let message = "Changes are turned off in Beaver3D's MCP Server panel (Allow changes).";
             self.note(format!("{}: refused, changes are off", call.tool), true);
             return Some(tools::error(message));
+        }
+        if application::is_tool(&call.tool) {
+            host.request_application(Call {
+                tool: call.tool.clone(),
+                arguments: call.arguments.clone(),
+                reply: call.reply.clone(),
+            });
+            self.note(
+                format!(
+                    "{}: {}",
+                    call.tool,
+                    args["reason"]
+                        .as_str()
+                        .unwrap_or("MCP application operation")
+                ),
+                false,
+            );
+            return None;
         }
         let result = match call.tool.as_str() {
             "get_scene" => Ok(self.get_scene(host)),
@@ -465,7 +495,7 @@ impl McpServer {
         for (key, value) in values {
             if MANAGED_SETTINGS.contains(&key.as_str()) {
                 return Err(format!(
-                    "{key} holds data Beaver3D manages; change it through the app{}.",
+                    "{key} holds data Beaver3D manages; use the dedicated MCP application tool{}.",
                     if key == "rustCamera" {
                         " or set_camera"
                     } else {
@@ -500,7 +530,7 @@ impl McpServer {
                     && settings[table].is_null()
                 {
                     return Err(format!(
-                        "viewTransform {value} needs a display table this scene does not have yet. Choose it once in Output → Imager (or load a preset that includes it)."
+                        "viewTransform {value} needs a display table. Use display_transform with action aces or ocio to prepare it, or load a preset containing it."
                     ));
                 }
             }
@@ -586,10 +616,7 @@ impl McpServer {
         let material = &host.document().materials[index];
         let name = material["name"].as_str().unwrap_or("material").to_owned();
         if material["beaverAnalyticLight"] == true {
-            return Err(
-                "That material is a light; change lights with settings or in the Lighting panel."
-                    .into(),
-            );
+            return Err("That material is a light; use edit_light.".into());
         }
         let mut updates = Vec::new();
         for (key, value) in inputs {
@@ -719,7 +746,7 @@ impl McpServer {
         };
         let metadata = values.remove("beaverPreset").unwrap_or(Value::Null);
         if metadata["version"] != 1 || metadata["scope"] != "render-settings" {
-            return Err("Only render-settings presets (beaverPreset.scope \"render-settings\", version 1) can be loaded here. Full studio presets also replace the camera and lights: load those from Presets → Load studio preset….".into());
+            return Err("Only render-settings presets (beaverPreset.scope \"render-settings\", version 1) can be loaded here. Full studio presets also replace camera and lights: use studio_preset with action load.".into());
         }
         let name = metadata["name"]
             .as_str()
@@ -1034,8 +1061,8 @@ fn effective(entry: &catalog::Entry, settings: &Value, light_angle: Option<f32>)
     if entry.key == LIGHT_ANGLE {
         return light_angle.map_or(Value::Null, |angle| json!(angle));
     }
-    match settings.get(entry.key) {
-        Some(value) if !value.is_null() => value.clone(),
+    match crate::setting_value(settings, entry.key) {
+        value if !value.is_null() => value.clone(),
         _ => entry.default_value(),
     }
 }
@@ -1062,7 +1089,11 @@ fn input_value(input: &Value, default: V3) -> [f64; 3] {
 }
 
 fn find_material(host: &Host<'_>, which: &Value) -> Result<usize, String> {
-    let materials = &host.document().materials;
+    material_index(which, host.document())
+}
+
+fn material_index(which: &Value, doc: &Document) -> Result<usize, String> {
+    let materials = &doc.materials;
     if let Some(index) = which.as_u64() {
         let index = index as usize;
         return if index < materials.len() {
@@ -1123,6 +1154,7 @@ fn get_material(args: &Value, host: &Host<'_>) -> Result<Value, String> {
         }
         if !input["texture"].is_null() {
             entry["texture"] = input["texture"]["filename"].clone();
+            entry["textureSettings"] = catalog::summarize(&input["texture"]);
         }
         inputs.insert(key.into(), entry);
     }
@@ -1131,6 +1163,8 @@ fn get_material(args: &Value, host: &Host<'_>) -> Result<Value, String> {
         "name": material["name"],
         "model": models::read(material).map(|m| m.name),
         "light": material["beaverAnalyticLight"] == true,
+        "lightGroup": crate::pathtrace::light_group(material),
+        "lightMask": crate::pathtrace::light_mask(material),
         "inputs": inputs,
     });
     Ok(tools::text(catalog::tidy(&out).to_string()))

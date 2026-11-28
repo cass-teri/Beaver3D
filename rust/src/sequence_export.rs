@@ -480,6 +480,59 @@ fn encode(
 }
 
 impl BeaverApp {
+    pub(crate) fn mcp_sequence_export_state(&self) -> Value {
+        json!({"message":self.sequence_export.message,"loading":self.sequence_export.loading.is_some(),"source":self.sequence_export.source.as_ref().map(|s|json!({"directory":s.directory,"frames":s.frames.len(),"size":s.size,"fps":s.fps,"exr":s.exr})),"job":self.sequence_export.job.as_ref().map(|j|json!({"total":j.total,"read":j.state.sent.load(Ordering::Relaxed),"encoded":j.state.encoded.load(Ordering::Relaxed),"cancelling":j.state.cancel.load(Ordering::Relaxed)}))})
+    }
+
+    pub(crate) fn mcp_sequence_export(
+        &mut self,
+        action: &str,
+        args: &Value,
+        ctx: &egui::Context,
+    ) -> Result<Value, String> {
+        use crate::plugins::mcp::application::{boolean, number, path};
+        if action == "cancel" {
+            if let Some(job) = &self.sequence_export.job {
+                job.cancel();
+            }
+            return Ok(self.mcp_sequence_export_state());
+        }
+        if action != "start" {
+            return Err("Unknown sequence export action.".into());
+        }
+        if self.sequence_export.job.is_some() || self.sequence_export.loading.is_some() {
+            return Err("A sequence export/load is already running.".into());
+        }
+        let source = Arc::new(Source::load(&path(args, "source")?)?);
+        let format = match args["format"].as_str() {
+            Some("gif") => Format::Gif,
+            Some("mp4") => Format::Mp4,
+            _ => return Err("format must be gif or mp4.".into()),
+        };
+        let width = number(args, "width", source.size[0].min(8192) as f64, 1., 8192.)?;
+        if width.fract() != 0. {
+            return Err("width must be an integer.".into());
+        }
+        let settings = Settings {
+            format,
+            fps: number(args, "fps", source.fps, 0.1, 240.)?,
+            width: width as u32,
+            looping: boolean(args, "looping", true)?,
+        };
+        let job = Job::start(
+            source.clone(),
+            settings,
+            self.output_options(),
+            path(args, "path")?,
+            ctx.clone(),
+        )?;
+        self.sequence_export.source = Some(source);
+        self.sequence_export.settings = settings;
+        self.sequence_export.message.clear();
+        self.sequence_export.job = Some(job);
+        Ok(self.mcp_sequence_export_state())
+    }
+
     pub(crate) fn load_export_sequence(&mut self, directory: &Path) {
         // A running encode owns its source snapshot and keeps the panel controls stable.
         if self.sequence_export.job.is_some() {

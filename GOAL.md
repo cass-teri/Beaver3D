@@ -2,6 +2,13 @@
 
 ## MCP clients
 
+- [x] Support complete scene/render workflows exclusively through MCP.
+  - [x] Audit panel settings and add missing validated settings, with a regression check for newly added controls.
+  - [x] Add dialog-free project, authored camera, environment/AO, light, model/image-layer, texture/light-linking, display, studio preset, animation, sequence/deep/layered export, and plugin/retopology operations.
+  - [x] Expose background-job status and errors; retain invisible authored USD cameras and prevent edits during imports/renders.
+  - [x] Validate 31 MCP tests (including real ACES preparation), animation-to-GIF, 19 USD importer tests and 3 bridge setup tests. Full Rust suite: 292 passed, 23 environment-dependent tests skipped; the unchanged retopology UV-seam regression still fails (UV span 0.25032157 exceeds 0.25).
+  - [x] Build the Windows release and refresh the stable MCP bridge. Relaunch the rebuilt application and reconnect the MCP client to activate the new operations; existing clients keep their previous bridge process until restarted.
+
 - [x] Add OpenAI Codex alongside the Claude connection options.
   - [x] Add the panel connection option, development setup command and Codex configuration snippet using the stable bridge outside `rust/target`.
   - [x] Pass all 24 MCP Rust tests and 3 Python setup tests, build the Windows release in `rust/target/openai-mcp` because the running app locks the default output, and refresh the stable bridge.

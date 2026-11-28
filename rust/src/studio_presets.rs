@@ -101,6 +101,75 @@ fn bundled() -> [LightingPreset; 5] {
 }
 
 impl BeaverApp {
+    pub(crate) fn mcp_studio_preset(
+        &mut self,
+        action: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        use crate::plugins::mcp::application::{boolean, path, string, write_file};
+        match action {
+            "list" => {
+                return Ok(
+                    json!({"bundled":bundled().iter().map(|p|&p.name).collect::<Vec<_>>(),"saved":self.preferences.lighting_presets().iter().map(|p|&p.name).collect::<Vec<_>>()}),
+                );
+            }
+            "apply_lighting" => {
+                let name = string(args, "name")?;
+                let preset = bundled()
+                    .into_iter()
+                    .chain(self.preferences.lighting_presets().iter().cloned())
+                    .find(|p| p.name == name)
+                    .ok_or("Lighting preset not found.")?;
+                self.apply_lighting_preset(&preset)?;
+            }
+            "capture_lighting" => {
+                let preset = self.capture_lighting_preset(string(args, "name")?.to_owned());
+                self.preferences
+                    .add_lighting_preset(preset)
+                    .map_err(|e| e.to_string())?;
+            }
+            "remove_lighting" => {
+                let name = string(args, "name")?;
+                let index = self
+                    .preferences
+                    .lighting_presets()
+                    .iter()
+                    .position(|p| p.name == name)
+                    .ok_or("Saved lighting preset not found.")?;
+                self.preferences
+                    .remove_lighting_preset(index)
+                    .map_err(|e| e.to_string())?;
+            }
+            "load" => {
+                let bytes = fs::read(path(args, "path")?).map_err(|e| e.to_string())?;
+                let preset = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let (settings, preserves) = preset_settings(&self.settings, preset)?;
+                self.settings = settings;
+                if !preserves {
+                    self.light_angle = self.number("rustLightAngle", 0.8);
+                    self.restore_saved_camera();
+                    let rig = self.settings["lighting"].clone();
+                    self.install_studio_rig(&rig, rig.is_object());
+                }
+                self.dirty = true;
+                self.unsaved = true;
+            }
+            "save" => {
+                let mut preset = self.settings.clone();
+                preset["rustCamera"] = json!(self.camera);
+                preset["rustLightAngle"] = json!(self.light_angle);
+                preset["lighting"] = self.capture_lighting_preset(String::new()).rig;
+                write_file(
+                    &path(args, "path")?,
+                    &serde_json::to_vec_pretty(&preset).map_err(|e| e.to_string())?,
+                    boolean(args, "overwrite", false)?,
+                )?;
+            }
+            _ => return Err("Unknown studio preset action.".into()),
+        }
+        Ok(json!({"completed":action}))
+    }
+
     pub(crate) fn install_studio_rig(&mut self, rig: &Value, replace: bool) {
         let previous = editor_lights::all(&self.doc);
         let added = editor_lights::ensure_studio(&mut self.doc, &self.camera, self.light_angle);

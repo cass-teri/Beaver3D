@@ -14,7 +14,12 @@ set_settings, set_material or set_camera, and render again. Use compare_to_refer
 progress toward a target image, and undo to back out a change. Renders show in the app's Render \
 pane; full-size renders with many samples can take minutes, so iterate on previews and render \
 full size at the end. Colours are linear RGB; exposure is in stops. Give each change a short \
-reason: the user sees it in the plugin's activity log.";
+reason: the user sees it in the plugin's activity log. Use get_application_state for status, \
+authored cameras, lights, models and background jobs. Use the application tools for project \
+files, textures, environments, display setup, animation, export and plugins. Control Beaver3D \
+exclusively through MCP; do not use desktop input or file dialogs. If a capability is missing, \
+report that gap. Application operations clear value undo history; save project checkpoints \
+before structural changes.";
 
 const REASON: &str =
     "One short line explaining the change, shown to the user in Beaver3D's activity log.";
@@ -54,17 +59,30 @@ fn with_image_options(mut properties: Value) -> Value {
 
 /// Tools that change the scene, its files or the user's disk. They are
 /// refused while the plugin's "Allow changes" switch is off.
-pub(crate) const CHANGING: [&str; 6] = [
+pub(crate) const CHANGING: &[&str] = &[
     "set_settings",
     "set_camera",
     "set_material",
     "undo",
     "load_preset",
     "save_render",
+    "project",
+    "scene_camera",
+    "environment",
+    "edit_light",
+    "edit_model",
+    "material_texture",
+    "display_transform",
+    "animation",
+    "export_sequence",
+    "render_export",
+    "plugin",
+    "studio_preset",
+    "material_properties",
 ];
 
 pub(crate) fn list() -> Value {
-    let tools = vec![
+    let mut tools = vec![
         json!({
             "name": "get_scene",
             "description": "Summary of the scene open in Beaver3D: name, size, models, materials (index, name and main OpenPBR values), lights, camera, final output size, and the state of the last render. Start here.",
@@ -174,7 +192,141 @@ pub(crate) fn list() -> Value {
             }), &["path"]),
         }),
     ];
+    tools.extend(application_tools());
     json!({ "tools": tools })
+}
+
+fn application_tools() -> Vec<Value> {
+    let string = || json!({"type":"string"});
+    let integer = || json!({"type":"integer", "minimum":0});
+    let mut out = vec![json!({
+        "name":"get_application_state",
+        "description":"Inspect app status, import/render progress, warnings, project path, all authored cameras and lens metadata, full light data, model transforms, display configuration, animation and export jobs, and plugins. No screen access is needed. section limits the response; cameras includes cameras hidden in the USD hierarchy.",
+        "inputSchema":schema(json!({"section":{"type":"string","enum":["all","status","cameras","lights","models","display","animation","export","plugins"]}}), &[]),
+        "annotations":{"readOnlyHint":true}
+    })];
+    let specs = [
+        (
+            "project",
+            "Open/import or append any supported scene/project, cancel an import, save a portable project/preset, persist output defaults, or reevaluate USD frame/variants/subdivision. Open/append/reevaluate run asynchronously: poll get_application_state. Existing save paths require overwrite=true; replacing unsaved work requires discard_unsaved=true. reevaluate values accepts time, subdivisionLevels, variants [{prim,set,value}]; unavailable with moved/appended models or FBX animation. Paths are absolute.",
+            vec![
+                "open",
+                "append",
+                "cancel_import",
+                "save",
+                "save_preset",
+                "save_defaults",
+                "reevaluate",
+            ],
+            json!({"path":string(),"overwrite":{"type":"boolean"},"discard_unsaved":{"type":"boolean"},"values":{"type":"object"}}),
+        ),
+        (
+            "scene_camera",
+            "Select an authored camera by exact path/name or index from get_application_state cameras, applying transform and lens metadata. frame frames the asset; reset restores default orbit. capture_shutter captures camera and geometry for motion blur; capture_motion captures an Info motion-vector reference. Subsequent set_camera and set_settings refine the view.",
+            vec![
+                "select",
+                "frame",
+                "reset",
+                "capture_shutter",
+                "capture_motion",
+            ],
+            json!({"camera":{"type":["string","integer"]}}),
+        ),
+        (
+            "environment",
+            "Load an HDR/EXR/image environment from an absolute path, install the bundled studio environment, clear it, or reset imported environment transforms. load_ao/clear_ao control the Direct Lighting AO texture. Rotation/intensity/tint remain available through set_settings.",
+            vec![
+                "load",
+                "studio",
+                "clear",
+                "reset_transform",
+                "load_ao",
+                "clear_ao",
+            ],
+            json!({"path":string()}),
+        ),
+        (
+            "material_properties",
+            "Rename a surface or set its light linking. material is an index/exact name; values supports name, lightGroup (integer 1..8), lightMask (integer bit mask 0..511, bits 0..7 groups, bit 8 environment). Use set_material for all OpenPBR values and material_texture for maps.",
+            vec!["set"],
+            json!({"material":{"type":["integer","string"]},"values":{"type":"object"}}),
+        ),
+        (
+            "edit_light",
+            "Add, update or remove an editor area/studio light, or update imported analytic light emission. light is a material index from get_application_state lights. values is a partial object: name, position[3], target[3], size[2], color[3], intensity, enabled, lightGroup (1..8). Studio intensity updates key/fill/rim settings. Imported lights accept color, intensity, enabled and lightGroup.",
+            vec!["add", "set", "remove"],
+            json!({"light":integer(),"values":{"type":"object"}}),
+        ),
+        (
+            "edit_model",
+            "Select/rename/transform a model using world position[3], Euler rotation[3] in degrees, scale[3]; add_matte/add_effect create camera-aligned image layers from path, remove_layer removes an image layer. model is an id from get_application_state models. Ordinary geometry is preserved.",
+            vec!["select", "set", "add_matte", "add_effect", "remove_layer"],
+            json!({"model":integer(),"name":string(),"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"rotation":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"scale":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"path":string()}),
+        ),
+        (
+            "material_texture",
+            "Attach, clear or configure an OpenPBR input texture without a file dialog. material is an index/exact name; input is an input from get_material. options contains colorSpace (sRGB/linear), uvSet (0/1), channel (r/g/b/a/rgb), and uvTransform [scaleU,scaleV,offsetU,offsetV]. Embedded image data is retained; attaching replaces only the selected map.",
+            vec!["load", "clear", "configure"],
+            json!({"material":{"type":["integer","string"]},"input":string(),"path":string(),"options":{"type":"object"}}),
+        ),
+        (
+            "display_transform",
+            "Prepare and select ACES or an OCIO display transform, load or clear a .cube LUT. aces bakes the built-in config; ocio takes path and optional display/view/input space. inspect available choices with get_application_state display. This removes the need to initialize display tables through the UI.",
+            vec!["aces", "ocio", "load_lut", "clear_lut"],
+            json!({"path":string(),"display":string(),"view":string(),"input":string()}),
+        ),
+        (
+            "animation",
+            "Inspect via get_application_state animation; seek a frame, play/pause, select a track or take, configure range/playback, mute/solo tracks, or start a frame sequence into an absolute new directory. Configure values: start/end integer frames, step positive integer, exr boolean, speed (0.01..100), reverse boolean, repeat once/loop/ping_pong, muted/solo boolean. Sequence start returns immediately; poll render progress. Track/take are zero-based.",
+            vec!["seek", "play", "pause", "configure", "render_sequence"],
+            json!({"frame":{"type":"number"},"track":integer(),"take":integer(),"values":{"type":"object"},"path":string()}),
+        ),
+        (
+            "export_sequence",
+            "Encode a rendered sequence folder (source with sequence.json) into a new GIF/MP4 at path, or cancel encoding. format gif/mp4; fps 0.1..240, width 1..8192, looping boolean. Runs asynchronously; get_application_state export reports progress and completion/errors. Existing files are protected.",
+            vec!["start", "cancel"],
+            json!({"source":string(),"path":string(),"format":{"type":"string","enum":["gif","mp4"]},"fps":{"type":"number"},"width":integer(),"looping":{"type":"boolean"}}),
+        ),
+        (
+            "render_export",
+            "Start a deep or Painted Cinema layered OpenEXR render to a new absolute .exr path, without a file dialog. Uses the current final settings; polls/cancels through get_render/cancel_render. Availability is reported in get_application_state status.",
+            vec!["deep", "layered"],
+            json!({"path":string()}),
+        ),
+        (
+            "plugin",
+            "Enable/disable/configure a built-in plugin; retopology supports start/cancel/revert/export for a model id. id is auto_retopology or mcp_server (MCP cannot disable itself). values are plugin settings shown by get_application_state plugins. Export writes a new OBJ path. Inspect plugin job progress through get_application_state plugins.",
+            vec![
+                "enable",
+                "disable",
+                "configure",
+                "start",
+                "cancel",
+                "revert",
+                "export",
+            ],
+            json!({"id":string(),"values":{"type":"object"},"model":integer(),"path":string()}),
+        ),
+        (
+            "studio_preset",
+            "List/apply/capture/remove named lighting presets or load/save a full studio JSON preset. Lighting presets include the environment; studio presets include camera, settings and studio rig. Render-settings presets preserving the scene are available through project save_preset. Existing output files require overwrite=true.",
+            vec![
+                "list",
+                "apply_lighting",
+                "capture_lighting",
+                "remove_lighting",
+                "load",
+                "save",
+            ],
+            json!({"name":string(),"path":string(),"overwrite":{"type":"boolean"}}),
+        ),
+    ];
+    for (name, description, actions, mut properties) in specs {
+        properties["action"] = json!({"type":"string","enum":actions});
+        properties["reason"] = json!({"type":"string","description":REASON});
+        out.push(json!({"name":name,"description":format!("{description} Application operations clear earlier value undo history; save a project checkpoint before structural changes."),"inputSchema":schema(properties, &["action"])}));
+    }
+    out
 }
 
 pub(crate) fn exists(name: &str) -> bool {
@@ -210,6 +362,15 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), tools.len());
         assert!(CHANGING.iter().all(|name| exists(name)));
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            if super::super::application::is_tool(name) {
+                assert!(
+                    name == "get_application_state" || CHANGING.contains(&name),
+                    "{name} must honor Allow changes"
+                );
+            }
+        }
         assert!(!exists("format_disk"));
     }
 }

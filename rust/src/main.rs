@@ -239,17 +239,7 @@ impl BeaverApp {
     }
 
     fn number(&self, key: &str, default: f32) -> f32 {
-        let rig = &self.settings["lighting"];
-        let value = match key {
-            "keyIntensity" => &rig["key"]["intensity"],
-            "fillIntensity" => &rig["fill"]["intensity"],
-            "rimIntensity" => &rig["rim"]["intensity"],
-            "environmentIntensity" => &rig["environmentIntensity"],
-            "environmentRotation" => &rig["environmentRotation"],
-            "shadowSoftness" => &rig["shadowSoftness"],
-            _ => &Value::Null,
-        };
-        value
+        setting_value(&self.settings, key)
             .as_f64()
             .or_else(|| self.settings[key].as_f64())
             .unwrap_or(default as f64) as f32
@@ -1132,9 +1122,25 @@ impl eframe::App for BeaverApp {
             });
     }
 }
-/// Store one render setting. A saved studio rig (`lighting`) takes precedence
-/// over the flat intensity and environment keys when settings are read, so it
-/// is kept in step with them. `null` restores the setting's default.
+/// Read the same effective setting for the panels, renderer and MCP.
+/// A saved studio rig takes precedence over flat light/environment values.
+pub(crate) fn setting_value<'a>(settings: &'a Value, key: &str) -> &'a Value {
+    let rig = &settings["lighting"];
+    let value = match key {
+        "keyIntensity" => &rig["key"]["intensity"],
+        "fillIntensity" => &rig["fill"]["intensity"],
+        "rimIntensity" => &rig["rim"]["intensity"],
+        "environmentIntensity" | "environmentRotation" | "shadowSoftness" => &rig[key],
+        _ => &Value::Null,
+    };
+    if value.is_null() {
+        &settings[key]
+    } else {
+        value
+    }
+}
+
+/// Store a setting and keep the saved studio rig in step. Null restores defaults.
 pub(crate) fn apply_setting(settings: &mut Value, key: &str, value: Value) {
     if settings["lighting"].is_object() {
         let rig = &mut settings["lighting"];

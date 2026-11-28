@@ -34,10 +34,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// A tool call waiting for the UI thread.
-pub(super) struct Call {
-    pub(super) tool: String,
-    pub(super) arguments: Value,
-    pub(super) reply: mpsc::Sender<Value>,
+pub(crate) struct Call {
+    pub(crate) tool: String,
+    pub(crate) arguments: Value,
+    pub(crate) reply: mpsc::Sender<Value>,
 }
 
 pub(super) struct Server {

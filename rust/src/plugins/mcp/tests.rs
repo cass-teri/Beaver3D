@@ -47,7 +47,10 @@ impl Session {
     }
 
     fn frame(&mut self) {
+        self.app.poll_local_import(&self.ctx);
         self.app.poll_render(&self.ctx);
+        self.app.poll_sequence_export(&self.ctx);
+        self.app.poll_timeline(&self.ctx);
         self.app.update_plugins(&self.ctx);
     }
 
@@ -78,6 +81,295 @@ impl Session {
         assert_eq!(result["isError"], true, "{tool} should fail: {result}");
         text(&result)
     }
+}
+
+#[test]
+fn application_camera_light_and_model_controls_round_trip() {
+    let mut session = Session::new();
+    session.app.doc.usd = Some(
+        json!({"metersPerUnit":0.01,"upAxis":"Y","cameras":[{"path":"/Hidden/renderCam_main","name":"renderCam_main","visible":false,"projection":"perspective","focalLength":40,"verticalAperture":24,"focusDistance":169,"fStop":8,"worldTransform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,300,1]}]}),
+    );
+    let state: Value = serde_json::from_str(&text(
+        &session.ok("get_application_state", json!({"section":"cameras"})),
+    ))
+    .unwrap();
+    assert_eq!(state["cameras"][0]["name"], "renderCam_main");
+    session.ok(
+        "scene_camera",
+        json!({"action":"select","camera":"/Hidden/renderCam_main"}),
+    );
+    assert_eq!(session.app.settings["focalLength"], 40.);
+    assert!((session.app.number("focusDistance", 0.) - 1.69).abs() < 1e-5);
+    assert_eq!(session.app.settings["fStop"], 8.);
+    session.ok("scene_camera", json!({"action":"capture_shutter"}));
+    assert!(session.app.shutter_geometry.is_some());
+    session.ok("scene_camera", json!({"action":"capture_motion"}));
+    assert!(session.app.motion_reference.is_some());
+    let result:Value=serde_json::from_str(&text(&session.ok("edit_light",json!({"action":"add","values":{"name":"MCP light","intensity":12,"position":[0,2,3],"lightGroup":3}})))).unwrap();
+    let light = result["light"].as_u64().unwrap() as usize;
+    let before = session.app.doc.triangles.len();
+    session.refused(
+        "edit_light",
+        json!({"action":"set","light":light,"values":{"size":[0,1],"intensity":100}}),
+    );
+    assert_eq!(
+        crate::editor_lights::AreaLight::read(&session.app.doc, light)
+            .unwrap()
+            .intensity,
+        12.
+    );
+    session.ok(
+        "edit_light",
+        json!({"action":"set","light":light,"values":{"enabled":false}}),
+    );
+    assert_eq!(session.app.doc.triangles.len(), before - 2);
+    assert_eq!(
+        crate::pathtrace::light_group(&session.app.doc.materials[light]),
+        3
+    );
+    let model = crate::models::all(&session.app.doc)[0].clone();
+    session.ok("edit_model",json!({"action":"set","model":model.id,"name":"Moved through MCP","position":[2,3,4],"rotation":[0,15,0],"scale":[1,2,1]}));
+    let moved = crate::models::all(&session.app.doc)[0].clone();
+    assert_eq!(moved.position(), [2., 3., 4.]);
+    assert_eq!(moved.name, "Moved through MCP");
+    session.ok(
+        "material_properties",
+        json!({"action":"set","material":0,"values":{"lightGroup":2,"lightMask":257}}),
+    );
+    assert_eq!(
+        crate::pathtrace::light_mask(&session.app.doc.materials[0]),
+        257
+    );
+    session.ok("edit_light", json!({"action":"remove","light":light}));
+}
+
+#[test]
+fn application_files_textures_environments_and_luts_need_no_dialogs() {
+    let mut session = Session::new();
+    let folder = tempfile::tempdir().unwrap();
+    let image = folder.path().join("map.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([128, 64, 32, 255]))
+        .save(&image)
+        .unwrap();
+    session.ok("material_texture",json!({"action":"load","material":0,"input":"base_color","path":image,"options":{"channel":"r","uvSet":1,"uvTransform":[2,3,0.1,0.2],"colorSpace":"linear"}}));
+    let texture = session.app.doc.materials[0]["inputs"]["base_color"]["texture"].clone();
+    assert_eq!(texture["texcoord"], 1);
+    assert_eq!(texture["channel"], 0);
+    assert_eq!(texture["scale"], json!([2., 3.]));
+    session.refused(
+        "material_texture",
+        json!({"action":"configure","material":0,"input":"base_color","options":{"uvSet":3}}),
+    );
+    assert_eq!(
+        session.app.doc.materials[0]["inputs"]["base_color"]["texture"],
+        texture
+    );
+    session.ok("environment", json!({"action":"load","path":image}));
+    assert!(session.app.assets.environment.is_some());
+    session.ok("environment", json!({"action":"load_ao","path":image}));
+    assert!(session.app.settings["rustAoTexture"]["data"].is_string());
+    let lut = folder.path().join("identity.cube");
+    std::fs::write(
+        &lut,
+        "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    )
+    .unwrap();
+    session.ok("display_transform", json!({"action":"load_lut","path":lut}));
+    assert!(session.app.settings["rustDisplayLut"].is_object());
+    let project = folder.path().join("checkpoint.beaver");
+    session.ok("project", json!({"action":"save","path":project}));
+    assert!(!session.app.unsaved);
+    let preset = folder.path().join("render.json");
+    session.ok("project", json!({"action":"save_preset","path":preset}));
+    session.refused("project", json!({"action":"save_preset","path":preset}));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&preset).unwrap()).unwrap();
+    assert_eq!(saved["beaverPreset"]["scope"], "render-settings");
+    assert!(saved["rustCamera"].is_null());
+    session.ok(
+        "material_texture",
+        json!({"action":"clear","material":0,"input":"base_color"}),
+    );
+    session.refused("project", json!({"action":"open","path":project}));
+    session.ok(
+        "project",
+        json!({"action":"open","path":project,"discard_unsaved":true}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.app.import_in_progress() {
+        assert!(Instant::now() < deadline);
+        session.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        session.app.doc.materials[0]["inputs"]["base_color"]["texture"],
+        texture
+    );
+    assert!(session.app.assets.environment.is_some());
+    session.ok("edit_model", json!({"action":"add_effect","path":image}));
+    let layer = session.app.selected_model.unwrap();
+    session.ok("edit_model", json!({"action":"remove_layer","model":layer}));
+    session.ok("display_transform", json!({"action":"clear_lut"}));
+    session.ok("environment", json!({"action":"clear"}));
+    assert!(session.app.assets.environment.is_none());
+}
+
+#[test]
+fn application_tools_respect_access_and_busy_guards() {
+    let mut locked = Session::with_plugins(Some(
+        json!({"enabled":[super::MANIFEST.id],"settings":{(super::MANIFEST.id):{"allowChanges":false}}}),
+    ));
+    locked.ok("get_application_state", json!({}));
+    for tool in [
+        "project",
+        "scene_camera",
+        "environment",
+        "edit_light",
+        "material_texture",
+        "material_properties",
+        "display_transform",
+        "edit_model",
+        "animation",
+        "export_sequence",
+        "render_export",
+        "plugin",
+        "studio_preset",
+    ] {
+        assert!(
+            locked
+                .refused(tool, json!({"action":"anything"}))
+                .contains("Allow changes")
+        );
+    }
+    drop(locked);
+    let mut session = Session::new();
+    session.refused("plugin", json!({"action":"disable","id":"mcp_server"}));
+    session.ok("get_scene", json!({}));
+    session.ok("plugin", json!({"action":"enable","id":"auto_retopology"}));
+    let before = session.app.plugins.mcp_state();
+    session.refused(
+        "plugin",
+        json!({"action":"configure","id":"auto_retopology","values":{"targetFaces":0}}),
+    );
+    assert_eq!(session.app.plugins.mcp_state(), before);
+    session.ok(
+        "plugin",
+        json!({"action":"configure","id":"auto_retopology","values":{"targetFaces":200,"smoothing":0.7}}),
+    );
+    session.ok(
+        "studio_preset",
+        json!({"action":"apply_lighting","name":"Soft Studio"}),
+    );
+    let lights = crate::editor_lights::all(&session.app.doc);
+    assert!(lights.len() >= 3);
+    let key = lights
+        .iter()
+        .find(|(_, l)| l.studio_role.as_deref() == Some("key"))
+        .unwrap()
+        .0;
+    let initial = session.app.number("keyIntensity", 0.);
+    session.ok("set_settings", json!({"values":{"keyIntensity":123}}));
+    session.ok("undo", json!({}));
+    assert_eq!(session.app.number("keyIntensity", 0.), initial);
+    session.ok(
+        "edit_light",
+        json!({"action":"set","light":key,"values":{"intensity":321}}),
+    );
+    assert_eq!(session.app.number("keyIntensity", 0.), 321.);
+    assert!(
+        text(&session.ok("get_settings", json!({"keys":["keyIntensity"]})))
+            .contains("keyIntensity = 321")
+    );
+    session.refused("animation", json!({"action":"play"}));
+    session.refused(
+        "render_export",
+        json!({"action":"deep","path":"relative.exr"}),
+    );
+    session.refused("project", json!({"action":"open","path":"relative.obj"}));
+}
+
+#[test]
+fn application_exports_and_plugin_jobs_work_over_mcp() {
+    let mut session = Session::new();
+    let folder = tempfile::tempdir().unwrap();
+    session.app.settings["resolution"] = json!(64);
+    session.app.settings["pathTraceSamples"] = json!(1);
+    session.app.settings["rustFinalBackend"] = json!("cpu");
+    for action in ["deep", "layered"] {
+        if action == "layered" {
+            session.app.settings["rustShaderPreset"] = json!("painted_cinema");
+        }
+        let path = folder.path().join(format!("{action}.exr"));
+        session.ok("render_export", json!({"action":action,"path":path}));
+        // Import/camera commands must not replace the scene under a render.
+        session.refused("scene_camera", json!({"action":"reset"}));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while session.app.output_job.is_some() {
+            assert!(Instant::now() < deadline, "{}", session.app.status);
+            session.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(path.is_file(), "{}", session.app.status);
+        session.refused("render_export", json!({"action":action,"path":path}));
+    }
+    session.ok("plugin", json!({"action":"enable","id":"auto_retopology"}));
+    session.ok("plugin",json!({"action":"configure","id":"auto_retopology","values":{"targetFaces":200,"iterations":1}}));
+    let id = crate::models::all(&session.app.doc)[0].id;
+    session.ok(
+        "plugin",
+        json!({"action":"start","id":"auto_retopology","model":id}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = session.app.plugins.mcp_state();
+        let plugin = state
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "auto_retopology")
+            .unwrap();
+        if plugin["state"]["job"].is_null() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        session.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!session.app.doc.rebuilt.is_empty());
+    let path = folder.path().join("retopo.obj");
+    session.ok(
+        "plugin",
+        json!({"action":"export","id":"auto_retopology","model":id,"path":path}),
+    );
+    assert!(path.is_file());
+    session.refused(
+        "plugin",
+        json!({"action":"export","id":"auto_retopology","model":id,"path":path}),
+    );
+    session.ok(
+        "plugin",
+        json!({"action":"revert","id":"auto_retopology","model":id}),
+    );
+    assert!(session.app.doc.rebuilt.is_empty());
+}
+
+#[test]
+#[ignore = "Requires the provisioned OpenColorIO Python runtime"]
+fn application_prepares_aces_without_initializing_a_panel() {
+    let mut session = Session::new();
+    assert!(session.app.settings["rustAcesDisplay"].is_null());
+    session.ok("display_transform", json!({"action":"aces"}));
+    assert_eq!(session.app.settings["viewTransform"], "aces");
+    assert!(
+        crate::imager::Cache::default()
+            .display(&session.app.settings["rustAcesDisplay"])
+            .is_some()
+    );
+    let state: Value = serde_json::from_str(&text(
+        &session.ok("get_application_state", json!({"section":"display"})),
+    ))
+    .unwrap();
+    assert!(state["display"]["rustAcesDisplay"]["displays"].is_object());
+    assert!(state["display"]["rustAcesDisplay"]["data"].is_null());
 }
 
 fn text(result: &Value) -> String {

@@ -4,6 +4,20 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 from import_usd import Importer, triangulate
 
 class ImportTests(unittest.TestCase):
+    def test_invisible_authored_cameras_are_available_for_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);stage=Usd.Stage.CreateNew(str(root/'cameras.usda'))
+            parent=UsdGeom.Xform.Define(stage,'/Hidden')
+            UsdGeom.Imageable(parent).CreateVisibilityAttr(UsdGeom.Tokens.invisible)
+            camera=UsdGeom.Camera.Define(stage,'/Hidden/renderCam_main')
+            camera.CreateFocalLengthAttr(40);camera.CreateFocusDistanceAttr(169);camera.CreateFStopAttr(8)
+            mesh=UsdGeom.Mesh.Define(stage,'/VisibleMesh')
+            mesh.CreatePointsAttr([(0,0,0),(1,0,0),(0,1,0)]);mesh.CreateFaceVertexCountsAttr([3]);mesh.CreateFaceVertexIndicesAttr([0,1,2]);mesh.CreateSubdivisionSchemeAttr('none')
+            stage.GetRootLayer().Save();Importer(root/'cameras.usda',root/'out',{}).run()
+            cameras=json.loads((root/'out'/'Import.json').read_text())['usd']['cameras']
+            self.assertEqual(len(cameras),1);self.assertEqual(cameras[0]['name'],'renderCam_main')
+            self.assertFalse(cameras[0]['visible']);self.assertEqual(cameras[0]['fStop'],8)
+
     def test_openpbr_color_maps_preserve_rgb_and_explicit_acescg_primaries(self):
         from PIL import Image
         import numpy as np

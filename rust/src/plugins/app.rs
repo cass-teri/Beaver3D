@@ -5,7 +5,59 @@ use super::{Host, PluginId, Plugins, RenderCommand, RenderView, Studio, Viewport
 use crate::{BeaverApp, panel_layout::Panel};
 use eframe::egui::{self, RichText};
 
+// Accept f32 representation rounding while rejecting invalid types and ranges.
+fn same_plugin_settings(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-7 * b.abs().max(1.),
+            _ => false,
+        },
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| b.get(key).is_some_and(|b| same_plugin_settings(value, b)))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_plugin_settings(a, b))
+        }
+        _ => a == b,
+    }
+}
+
 impl BeaverApp {
+    pub(crate) fn mcp_plugin(
+        &mut self,
+        action: &str,
+        args: &serde_json::Value,
+        ctx: &egui::Context,
+    ) -> Result<serde_json::Value, String> {
+        use super::mcp::application::{fields, string};
+        let id = super::PluginId::parse(string(args, "id")?).ok_or("Unknown plugin id.")?;
+        if id.as_str() == "mcp_server" {
+            return Err("MCP cannot reconfigure or disable its own access controls.".into());
+        }
+        if matches!(action, "enable" | "disable") {
+            self.set_plugin_enabled(ctx, id, action == "enable");
+            return Ok(self.plugins.mcp_state());
+        }
+        self.with_plugin_host(ctx,|plugins,host|{
+            let entry=plugins.entries.iter_mut().find(|e|e.id==id).unwrap();
+            if action=="configure" {
+                let mut settings=entry.plugin.settings();
+                let keys=settings.as_object().ok_or("Plugin has no settings object.")?.keys().map(String::as_str).collect::<Vec<_>>();
+                fields(&args["values"],&keys)?;
+                for(key,value)in args["values"].as_object().unwrap(){settings[key]=value.clone();}
+                // Round-trip through the plugin's sanitizer, refusing silent coercion.
+                let previous=entry.plugin.settings();entry.plugin.load_settings(&settings);
+                if !same_plugin_settings(&entry.plugin.settings(), &settings) {entry.plugin.load_settings(&previous);return Err("Invalid plugin settings; inspect get_application_state plugins for accepted values.".into());}
+                plugins.dirty=true;return Ok(entry.plugin.settings());
+            }
+            if !entry.enabled {return Err("Enable the plugin before running it.".into());}
+            entry.plugin.control(action,args,host)
+        })
+    }
+
     fn with_plugin_host<R>(
         &mut self,
         ctx: &egui::Context,
@@ -62,6 +114,21 @@ impl BeaverApp {
                 }
             }
             None => {}
+        }
+        for call in changes.application_calls {
+            let outcome = self.mcp_application_call(&call.tool, &call.arguments, ctx);
+            if let Some(entry) = self
+                .plugins
+                .entries
+                .iter_mut()
+                .find(|e| e.id.as_str() == "mcp_server")
+            {
+                entry.plugin.application_result(&call.tool, &outcome);
+            }
+            let result = outcome
+                .map(|value| super::mcp::tools::text(value.to_string()))
+                .unwrap_or_else(super::mcp::tools::error);
+            let _ = call.reply.send(result);
         }
         result
     }

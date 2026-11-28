@@ -169,6 +169,172 @@ fn advance(
 }
 
 impl BeaverApp {
+    pub(crate) fn mcp_animation_state(&mut self) -> Value {
+        self.sync_tracks();
+        json!({"frame":self.timeline.frame,"fps":self.timeline.fps,"playing":self.timeline.playing,"evaluating":self.timeline_busy(),"selectedTrack":self.timeline.selected,"start":self.timeline.start,"end":self.timeline.end,"step":self.timeline.step,"exr":self.timeline.exr,"speed":self.timeline.speed,"reverse":self.timeline.reverse,"repeat":format!("{:?}",self.timeline.repeat),"rendering":self.timeline.rendering,"tracks":self.doc.animations.iter().enumerate().map(|(i,clip)|json!({"index":i,"name":clip.name,"fps":clip.fps,"take":self.track_pose(i).0,"takes":clip.takes,"muted":self.timeline.tracks[i].muted,"solo":self.timeline.tracks[i].solo})).collect::<Vec<_>>()})
+    }
+
+    pub(crate) fn mcp_animation(
+        &mut self,
+        action: &str,
+        args: &Value,
+        ctx: &egui::Context,
+    ) -> Result<Value, String> {
+        use crate::plugins::mcp::application::{boolean, fields, number, path};
+        self.sync_tracks();
+        if self.doc.animations.is_empty() {
+            return Err("The scene has no animation tracks.".into());
+        }
+        if !["seek", "play", "pause", "configure", "render_sequence"].contains(&action) {
+            return Err("Unknown animation action.".into());
+        }
+        let track = match args.get("track") {
+            None => self.timeline.selected,
+            Some(v) => v
+                .as_u64()
+                .filter(|&n| n < (self.doc.animations.len() as u64))
+                .ok_or("Invalid animation track.")? as usize,
+        };
+        let take = match args.get("take") {
+            None => self.track_pose(track).0,
+            Some(v) => v
+                .as_u64()
+                .filter(|&n| n < (self.doc.animations[track].takes.len() as u64))
+                .ok_or("Invalid animation take.")? as usize,
+        };
+        let empty = json!({});
+        let values = args.get("values").unwrap_or(&empty);
+        fields(
+            values,
+            &[
+                "start", "end", "step", "exr", "speed", "reverse", "repeat", "muted", "solo",
+            ],
+        )?;
+        for key in ["start", "end"] {
+            if values.get(key).is_some() && values[key].as_i64().is_none() {
+                return Err(format!("{key} must be an integer."));
+            }
+        }
+        if values.get("step").is_some()
+            && values["step"]
+                .as_u64()
+                .is_none_or(|v| v == 0 || v > u32::MAX as u64)
+        {
+            return Err("step must be a positive 32-bit integer.".into());
+        }
+        let speed = number(values, "speed", self.timeline.speed, 0.01, 100.)?;
+        let reverse = boolean(values, "reverse", self.timeline.reverse)?;
+        let exr = boolean(values, "exr", self.timeline.exr)?;
+        let muted = boolean(values, "muted", self.timeline.tracks[track].muted)?;
+        let solo = boolean(values, "solo", self.timeline.tracks[track].solo)?;
+        let repeat = match values["repeat"].as_str() {
+            None if values.get("repeat").is_none() => self.timeline.repeat,
+            Some("once") => Repeat::Once,
+            Some("loop") => Repeat::Loop,
+            Some("ping_pong") => Repeat::PingPong,
+            _ => return Err("repeat must be once/loop/ping_pong.".into()),
+        };
+        let (lo, hi) = self.doc.animations[track].range(take)?;
+        let default_start = if track == self.timeline.selected && args.get("take").is_none() {
+            self.timeline.start
+        } else {
+            lo.ceil() as i64
+        };
+        let default_end = if track == self.timeline.selected && args.get("take").is_none() {
+            self.timeline.end
+        } else {
+            hi.floor() as i64
+        };
+        let start = values["start"].as_i64().unwrap_or(default_start);
+        let end = values["end"].as_i64().unwrap_or(default_end);
+        if end < start || (start as f64) < lo || (end as f64) > hi {
+            return Err("Range must ascend within the selected take.".into());
+        }
+        let frame = if action == "seek" {
+            Some(number(args, "frame", self.timeline.frame, lo, hi)?)
+        } else {
+            None
+        };
+        let output = if action == "render_sequence" {
+            let p = path(args, "path")?;
+            if p.exists() || !p.parent().is_some_and(Path::is_dir) {
+                return Err("Use a new sequence directory with an existing parent.".into());
+            }
+            if exr && self.kernel_for(render_controls::Target::Final) == "info" {
+                return Err("Info sequences require PNG.".into());
+            }
+            Some(p)
+        } else {
+            None
+        };
+        self.select_track(track);
+        if args.get("take").is_some() {
+            self.set_track_take(track, take);
+        }
+        self.timeline.start = start;
+        self.timeline.end = end;
+        self.timeline.step = values["step"].as_u64().unwrap_or(self.timeline.step as u64) as u32;
+        self.timeline.speed = speed;
+        self.timeline.reverse = reverse;
+        self.timeline.exr = exr;
+        self.timeline.repeat = repeat;
+        self.timeline.tracks[track].muted = muted;
+        self.timeline.tracks[track].solo = solo;
+        match action {
+            "seek" => {
+                self.timeline.playing = false;
+                self.timeline.clock = None;
+                self.seek_animation(frame.unwrap());
+            }
+            "play" => {
+                self.timeline.playing = false;
+                self.toggle_playback(reverse);
+            }
+            "pause" => {
+                self.timeline.playing = false;
+                self.timeline.clock = None;
+            }
+            "render_sequence" => {
+                let directory = output.unwrap();
+                fs::create_dir(&directory).map_err(|e| e.to_string())?;
+                let others = (0..self.timeline.tracks.len())
+                    .filter(|&i| i != track && self.track_follows_playhead(i))
+                    .map(|i| (i, self.track_pose(i).0))
+                    .collect();
+                let sequence = render_job::Sequence {
+                    animation: track,
+                    take,
+                    others,
+                    start,
+                    end,
+                    step: self.timeline.step,
+                    exr,
+                    directory: directory.clone(),
+                };
+                let request = self.trace_request(
+                    self.output_size(),
+                    self.number("pathTraceSamples", 64.)
+                        .clamp(1., render_job::MAX_SAMPLES as f32) as u32,
+                    true,
+                );
+                let job = render_job::RenderJob::start_sequence(request, ctx.clone(), sequence)?;
+                self.pause_animation();
+                self.timeline.rendering = Some((start, end, self.timeline.step));
+                self.show_render = true;
+                self.output_job = Some(job);
+                self.output_image = None;
+                self.output_linear = None;
+                self.output_alpha = None;
+                self.output_texture = None;
+                self.status = format!("Animation output: {}", directory.display());
+            }
+            _ => {}
+        }
+        self.dirty = true;
+        self.unsaved = true;
+        Ok(self.mcp_animation_state())
+    }
+
     pub(crate) fn pause_animation(&mut self) {
         let timeline = &mut self.timeline;
         timeline.playing = false;
@@ -670,6 +836,86 @@ mod tests {
         doc.append_model(fbx::tests::animated_document()).unwrap();
         assert_eq!(doc.animations.len(), 2);
         doc
+    }
+
+    #[test]
+    fn mcp_controls_tracks_playback_and_sequence_without_dialogs() {
+        let mut app = crate::model_editor::tests::app();
+        app.doc = two_tracks();
+        app.assets = SceneAssets::new(&app.doc);
+        let ctx = egui::Context::default();
+        let folder = tempfile::tempdir().unwrap();
+        let initial = app.mcp_animation_state();
+        assert_eq!(initial["tracks"].as_array().unwrap().len(), 2);
+        let lo = app.doc.animations[0].takes[0].start.ceil() as i64;
+        app.mcp_application_call("animation",&json!({"action":"configure","track":0,"values":{"start":lo,"end":lo,"muted":false,"speed":2.}}),&ctx).unwrap();
+        app.mcp_application_call("animation", &json!({"action":"seek","frame":lo}), &ctx)
+            .unwrap();
+        wait(&mut app);
+        app.mcp_application_call("animation", &json!({"action":"play"}), &ctx)
+            .unwrap();
+        assert!(app.timeline.playing);
+        app.mcp_application_call("animation", &json!({"action":"pause"}), &ctx)
+            .unwrap();
+        assert!(!app.timeline.playing);
+        let before = app.timeline.speed;
+        assert!(
+            app.mcp_application_call(
+                "animation",
+                &json!({"action":"configure","values":{"speed":3.,"step":0}}),
+                &ctx
+            )
+            .is_err()
+        );
+        assert_eq!(app.timeline.speed, before);
+        app.settings["resolution"] = json!(64);
+        app.settings["pathTraceSamples"] = json!(1);
+        app.settings["rustFinalBackend"] = json!("cpu");
+        app.settings["rustExportPathTracing"] = json!(true);
+        let output = folder.path().join("frames");
+        app.mcp_application_call(
+            "animation",
+            &json!({"action":"render_sequence","path":output}),
+            &ctx,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.output_job.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "sequence timed out: {}",
+                app.status
+            );
+            app.poll_render(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.join("sequence.json").is_file(), "{}", app.status);
+        assert!(
+            output.join(format!("frame_{lo:06}.png")).is_file(),
+            "{}",
+            app.status
+        );
+        let movie = folder.path().join("animation.gif");
+        while app.mcp_sequence_export_state()["loading"] == true {
+            assert!(Instant::now() < deadline, "sequence inspection timed out");
+            app.poll_sequence_export(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.mcp_application_call("export_sequence",&json!({"action":"start","source":output,"path":movie,"format":"gif","width":64,"fps":12}),&ctx).unwrap();
+        while app.mcp_sequence_export_state()["job"].is_object() {
+            assert!(Instant::now() < deadline, "export timed out");
+            app.poll_sequence_export(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(movie.is_file(), "{}", app.mcp_sequence_export_state());
+        assert!(
+            app.mcp_application_call(
+                "export_sequence",
+                &json!({"action":"start","source":output,"path":movie,"format":"gif"}),
+                &ctx
+            )
+            .is_err()
+        );
     }
     fn first_x(app: &BeaverApp, track: usize) -> f32 {
         let slots: Vec<_> = app.doc.animations[track]
