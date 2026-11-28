@@ -26,11 +26,19 @@ these fixes:
   transmissive and subsurface surfaces using the reference
   `openpbr_translucent_shadow_weight_and_prob` (Fresnel, coat and transmission
   tint, probability from translucency and roughness), with interior media
-  attenuating by extinction. Paths that reach a light through those surfaces
-  receive the complementary weight, so light is not counted twice. This gives
-  the bottle its soft green shadow and lights the jar water and other media
-  through their boundaries. **Output → Path transport → Translucent shadows**
-  turns it off; glass caustics replace it when enabled.
+  attenuating by extinction. This gives the bottle its soft green shadow and
+  lights the jar water and other media through their boundaries. With glass
+  caustics off, these shadow rays are the only way diffuse surfaces and media
+  receive light through glass, as with caustics off in Arnold. Shadow rays from
+  those points carry the whole translucent share, not only its smooth part.
+  Paths from them that reach a light only by refracting through translucent
+  surfaces or reflecting off mirror-smooth ones are left out, as are the lights
+  sampled at such a surface through its refraction lobe. Before, light through
+  slightly rough glass was counted twice and sparkled after denoising. Diffuse
+  transmission through thin shells is unchanged, and paths seen from the camera
+  through glass are unaffected. **Output → Path transport → Translucent
+  shadows** turns it off and path traces those caustics; glass caustics replace
+  it when enabled.
 - **Light sampling.** Emitters are clustered per light and spatially, and each
   shading point chooses a cluster by power over distance (with a 15% share by
   power alone) before choosing a triangle. Previously the Playground's two
@@ -387,7 +395,7 @@ color/depth, and coat controls. Closed surfaces require consistent outward
 winding. Cameras starting inside media, intersecting/nonmanifold volumes, volume
 scattering in transmissive glass, dispersion, thin film, anisotropy, and separate coat
 normals remain unsupported. Thin-wall transmission is an ideal straight-through
-sheet model. Rough-glass caustics still converge through ordinary path sampling.
+sheet model. With translucent shadows off, rough-glass caustics converge through ordinary path sampling.
 
 USD rectangle and sphere lights become finite emissive surfaces in the render
 snapshot, with authored transforms, color, intensity, exposure and normalization.

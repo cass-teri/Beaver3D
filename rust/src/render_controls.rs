@@ -516,7 +516,7 @@ impl BeaverApp {
                 egui::Checkbox::new(&mut translucent_shadows, "Translucent shadows"),
             )
             .on_hover_text(
-                "Light smooth glass and subsurface materials with straight-through shadow rays, as in Adobe's OpenPBR reference. Glass caustics replace this when enabled.",
+                "Light glass and subsurface materials with straight-through shadow rays, as in Adobe's OpenPBR reference. Without glass caustics, diffuse surfaces receive light through glass only this way, with no caustics from glass or mirrors. Turn off to path trace those caustics instead. Glass caustics replace this when enabled.",
             )
             .changed()
             {
@@ -2177,7 +2177,7 @@ impl BeaverApp {
         section(ui, "CAUSTICS");
         let mut caustics = self.settings["caustics"] == true;
         if controls::row(ui, egui::Checkbox::new(&mut caustics, "Glass caustics"))
-            .on_hover_text("Traces photons from finite emitters through sharp glass on the selected render backend")
+            .on_hover_text("Traces photons from finite emitters through sharp glass on the selected render backend. When off, translucent shadows light diffuse surfaces through glass without caustics.")
             .changed()
         {
             self.settings["caustics"] = json!(caustics);

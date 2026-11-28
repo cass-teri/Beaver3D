@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- With **Glass caustics** off and **Translucent shadows** on (the defaults), renders no longer sparkle near glass. Diffuse surfaces and media now receive light through glass and clear translucent surfaces only through straight-through shadow rays, which carry the whole translucent share. Light found by chance through refraction or off mirror-smooth surfaces is left out, as with caustics off in Arnold. Before, light through slightly rough glass was counted twice: once by shadow rays and once by paths that hit a light through the glass. That added 25–55% extra light through roughness 0.15–0.3 glass and single samples up to 110 times the pixel mean, which the denoiser spread into soft coloured dots. Diffuse light through thin translucent shells, such as lampshades and the Playground figurine, is unchanged. Turn off Translucent shadows to path trace caustics instead. CPU and GPU tracers.
+
 - Windows shortcuts open only the application window. Background import, color-management, rendering and export helpers run without opening console windows.
 
 - Add a dockable **Sequence Export** panel for rendered PNG and linear EXR sequences, with H.264 MP4 and animated GIF output, editable frame rate and width, GIF looping, background progress and cancellation, and protected output files. Completed renders load automatically; older sequence folders can be selected. FFmpeg is provisioned with pinned checksums and bundled with builds and Windows/macOS packages.

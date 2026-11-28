@@ -288,7 +288,7 @@ pub(super) const ENTRIES: &[Entry] = &[
         Transport,
         Bool,
         "false",
-        "Photon-mapped caustics through smooth glass. Replaces translucent shadows."
+        "Photon-mapped caustics through smooth glass. Replaces translucent shadows. When false with translucent shadows on, there are no caustics."
     ),
     entry!(
         "causticPhotonCount",
@@ -323,7 +323,7 @@ pub(super) const ENTRIES: &[Entry] = &[
         Transport,
         Bool,
         "true",
-        "Shadows pass straight through transmissive surfaces, tinted (the OpenPBR reference behaviour)."
+        "Shadows pass straight through transmissive surfaces, tinted (the OpenPBR reference behaviour). Without photon caustics, diffuse surfaces then get light through glass only this way: no caustics from glass or mirrors, and no sparkles. False path traces those caustics."
     ),
     entry!(
         "rustAlphaShadows",

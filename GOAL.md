@@ -234,6 +234,11 @@ References [Cycles sampling patterns](https://developer.blender.org/docs/feature
     - [x] Smooth face-varying UVs during subdivision according to `faceVaryingLinearInterpolation`, removing texture-padding streaks on chair slat ends and post tops.
     - [x] Keep UDIM and baked normal-map detail: 8-bit texture storage up to 16384 pixels, a UDIM texture resolution setting (default 2048 per tile, previously 1024), graph bakes at source resolution, and a 2 GiB resident GPU texture budget.
     - [x] Add a Playground camera layer with subtle depth of field (f/8 at the authored 169 cm), reducing the earlier f/2 default's excessive bokeh.
+  - [x] Remove the sparkles in the GPU Playground render. They were caustic fireflies that the denoiser spread into soft dots. Light from emitters through the rough-ish bottle, jar and juice glass was also counted twice.
+    - [x] Without glass caustics, omit emitter and environment light reached from diffuse points or media only through refractive translucent crossings and mirror-smooth bounces. This also covers direct light sampled at those surfaces through their refraction lobe. Diffuse transmission is kept.
+    - [x] Let shadow rays from those points carry the whole translucent share instead of the smooth part only, keeping light through rough glass within about 5% of path-traced caustics up to roughness 0.3.
+    - [x] Add CPU tests for energy, peak samples, camera views through glass and diffuse light through thin shells. Build-time Naga validation covers the GPU shader.
+    - [ ] Render the Playground on the RTX 3080 Ti and compare the bottle, jar and juice glass with Arnold's title image.
   - [ ] Confirm visual parity using the supplied reference and Beaver images after the user tests the corrected build on the GPU.
 
 ## Renderer performance

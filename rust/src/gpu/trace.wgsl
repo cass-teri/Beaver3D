@@ -705,7 +705,14 @@ const MAX_VOLUME_EVENTS:u32=256u;
 const LIGHT_GROUP_GLOBAL_SHARE:f32=0.15;
 struct MediaStack {extinction:array<vec4f,8>,count:u32}
 struct ShadowResult {transmittance:vec3f,crossed:bool,visible:bool}
-fn shadow_transmittance(origin_in:vec3f,wi:vec3f,target_index:u32,stack_in:MediaStack,rng:ptr<function,u32>)->ShadowResult {
+// Adobe's straight-through probability is the translucent share scaled by
+// (1 - specular roughness); the rough remainder is left to scattered paths.
+// Without glass caustics, scattered paths from diffuse points no longer carry
+// light through these surfaces, so shadow rays take the whole translucent share.
+fn caustic_free_share(probability:f32,roughness:f32)->f32 {
+    return min(1.0,probability/max(1.0-clamp(roughness,0.0,1.0),1e-6));
+}
+fn shadow_transmittance(origin_in:vec3f,wi:vec3f,target_index:u32,stack_in:MediaStack,full_share:bool,rng:ptr<function,u32>)->ShadowResult {
     var origin=origin_in;var stack=stack_in;var transmittance=vec3f(1.0);var crossed=false;
     let blocked=ShadowResult(vec3f(0.0),false,false);
     for(var crossing=0u;crossing<MAX_SHADOW_CROSSINGS;crossing++) {
@@ -721,7 +728,9 @@ fn shadow_transmittance(origin_in:vec3f,wi:vec3f,target_index:u32,stack_in:Media
         let a=reference_at(m,uv,outward,vec3f(0.0),outward,vec3f(0.0),-wi,vec3f(1.0));
         let crossing_shadow=beaver_openpbr_shadow_interface(a,cos_theta,a.p[15].w);
         if crossing_shadow.transmission.w<=0.0 {return blocked;}
-        transmittance*=crossing_shadow.transmission.xyz*crossing_shadow.transmission.w;
+        var share=crossing_shadow.transmission.w;
+        if full_share {share=caustic_free_share(share,a.p[1].z);}
+        transmittance*=crossing_shadow.transmission.xyz*share;
         crossed=true;
         if m.transmission.z<=0.5 {
             if cos_theta>0.0 {
@@ -823,8 +832,12 @@ fn shadow_origin_weight(s:Surface)->f32 {
 // studio lights, one emitter and one environment sample. A single call site
 // keeps one inlined copy of the BSDF evaluation and shadow loop per pipeline.
 struct DirectLight {reflected:vec3f,transmitted:vec3f}
-fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,reflected_stack:MediaStack,transmitted_stack:MediaStack,origin_weight:f32,rng:ptr<function,u32>)->DirectLight {
+fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,reflected_stack:MediaStack,transmitted_stack:MediaStack,origin_weight:f32,hide_refraction:bool,rng:ptr<function,u32>)->DirectLight {
     var result=DirectLight(vec3f(0.0),vec3f(0.0));
+    // Diffuse surfaces and media start the caustic paths that are omitted
+    // without glass caustics (see trace), so their shadow rays carry the whole
+    // translucent share.
+    let full_share=params.reconstruction.w>0.5 && (volume || origin_weight>=1.0);
     for(var k=0u;k<5u;k++) {
         var wi=vec3f(0.0);var target_index=MISS;var light=vec3f(0.0);var pdf=0.0;
         var emitter=LightPoint(vec3f(0.0),vec3f(0.0),0.0,MISS,vec3f(0.0));
@@ -858,6 +871,9 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
             cosine=dot(s.normal,wi);
             f=e.value*abs(cosine);scatter_pdf=e.pdf;
             if k==4u && params.reconstruction.z<0.5 && cosine>0.0 {f=environment_diffuse(s,wo,wi)*abs(cosine);}
+            // Light refracted through this surface toward the diffuse point
+            // that reached it is carried by that point's shadow rays.
+            if hide_refraction && cosine<0.0 {f=environment_diffuse(s,wo,wi)*abs(cosine);}
         }
         // A sample that contributes nothing needs no shadow ray; for example an
         // environment direction below an opaque surface. The estimate is unchanged.
@@ -869,7 +885,7 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
             origin=position+s.geometric*select(-params.transport.w,params.transport.w,side);
             if !side {stack=transmitted_stack;}
         }
-        let shadow=shadow_transmittance(origin,wi,target_index,stack,rng);
+        let shadow=shadow_transmittance(origin,wi,target_index,stack,full_share,rng);
         if !shadow.visible {continue;}
         if k==3u {light=light_radiance(emitter,position);}
         // Samples that crossed translucent surfaces cannot be found by BSDF
@@ -1225,6 +1241,11 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
     // Straight-through share of the light reached across translucent surfaces
     // already estimated by the last light-sampling vertex (none for the camera).
     var chain_probability=0.0;var chain_crossed=false;
+    // Glass caustics off (translucent shadows active): light reached from a
+    // diffuse point or medium event only through refractive crossings of
+    // translucent surfaces and mirror-smooth bounces is a caustic. It is
+    // omitted; the receiver's shadow rays carry the straight-through light.
+    var caustic_receiver=false;var caustic_chain=false;
     var depth=0u;
     loop {
         if depth>params.tile.w {break;}
@@ -1233,6 +1254,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         if h.index==MISS {
             var weight=1.0;if depth>0u && !previous_delta && !(previous_volume && params.scene.w==0u) {weight=mis(previous_pdf,environment_pdf(ray.direction,previous_normal));}
             if chain_crossed {weight*=1.0-chain_probability;}
+            if caustic_chain {weight=0.0;}
             contribute(&radiance,throughput*environment(ray.direction)*environment_weight*weight,crossed_glass);
             break;
         }
@@ -1271,7 +1293,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
                 }
             }
         }
-        var s:Surface;var wo=-ray.direction;var eta=1.0;var origin_weight=1.0;
+        var s:Surface;var wo=-ray.direction;var eta=1.0;var origin_weight=1.0;var hide_refraction=false;var translucency=0.0;
         var supported_photon_medium=false;var photon_enabled=false;
         var reflected_stack=MediaStack(array<vec4f,8>(),medium_count);
         for(var i=0u;i<medium_count;i++) {reflected_stack.extinction[i]=vec4f(media[i].xyz+media_scattering[i].xyz,0.0);}
@@ -1313,6 +1335,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         var emission_weight=1.0;
         if depth>0u && !previous_delta {let t=triangle_at(h.index);let delta=s.position-previous_position;let cosine=abs(dot(s.geometric,-ray.direction));let light_pdf=light_area_pdf(t,previous_position)*dot(delta,delta)/max(cosine,1e-12);emission_weight=mis(previous_pdf,light_pdf);}
         if chain_crossed {emission_weight*=1.0-chain_probability;}
+        if caustic_chain {emission_weight=0.0;}
         let emission = throughput * emission_weight * select(s.emission, s.emission * (1.0 - photon_fraction),
             photon_chain && triangle_at(h.index).p1.w > 0.0);
         contribute(&radiance,emission,crossed_glass);
@@ -1334,6 +1357,16 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
             contribute(&radiance, throughput * gather_photons(s, material, wo), crossed_glass);
         }
         origin_weight=shadow_origin_weight(s);
+        // Straight-through probability of this surface for translucent shadows.
+        // One call site keeps a single inlined copy of the shadow interface;
+        // only transmissive and subsurface materials can be translucent.
+        if params.reconstruction.w>0.5 {
+            if s.transmission>0.0 || properties.subsurface_color.w>0.0 {
+                let outward=s.geometric*select(-1.0,1.0,s.front==1u);
+                translucency=beaver_openpbr_shadow_interface(s.reference,dot(outward,wo),s.reference.p[15].w).transmission.w;
+            }
+        }
+        hide_refraction=caustic_receiver && translucency>0.0;
         if s.thin==0u {
             if s.front==1u {
                 if transmitted_stack.count<8u {transmitted_stack.extinction[transmitted_stack.count]=vec4f(s.absorption+s.scattering,0.0);transmitted_stack.count++;}
@@ -1342,7 +1375,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         }
         // Shadow rays leave in the medium on their side of the surface. With
         // translucent shadows they pass smooth translucent surfaces.
-        let direct_lighting=direct_light(volume_vertex,select(s.position,scatter_position,volume_vertex),s,wo,eta,scatter_g,reflected_stack,transmitted_stack,origin_weight,rng);
+        let direct_lighting=direct_light(volume_vertex,select(s.position,scatter_position,volume_vertex),s,wo,eta,scatter_g,reflected_stack,transmitted_stack,origin_weight,hide_refraction,rng);
         contribute(&radiance,throughput*direct_lighting.reflected,crossed_glass);
         contribute(&radiance,throughput*direct_lighting.transmitted,true);
         if volume_vertex {
@@ -1353,6 +1386,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
             previous_pdf=henyey_greenstein(scatter_g,dot(incident,ray.direction));
             previous_delta=false;previous_volume=true;previous_position=scatter_position;previous_normal=ray.direction;
             chain_probability=1.0;chain_crossed=false;
+            caustic_receiver=true;caustic_chain=false;
             environment_weight=vec3f(1.0);
             photon_depth = 0u;
             photon_chain = false;
@@ -1362,7 +1396,8 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         let lobe=select(next.glossy,2u,next.transmitted==1u);
         if lobe_depth[lobe]>=params.lobe_depth[lobe] {break;}
         lobe_depth[lobe]++;
-        if !caustic_specular(s,next) {
+        let specular_event=caustic_specular(s,next);
+        if !specular_event {
             photon_chain = false;
             photon_depth = select(0u, 1u, photon_enabled && s.front == 1u && next.transmitted == 0u);
             if photon_depth == 1u {
@@ -1380,11 +1415,13 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         }
         if params.reconstruction.w>0.5 {
             var through=0.0;
-            if next.transmitted==1u {
-                let outward=s.geometric*select(-1.0,1.0,s.front==1u);
-                through=beaver_openpbr_shadow_interface(s.reference,dot(outward,wo),s.reference.p[15].w).transmission.w;
-            }
+            if next.transmitted==1u {through=translucency;}
             if through>0.0 {chain_probability*=through;chain_crossed=true;} else {chain_probability=origin_weight;chain_crossed=false;}
+            // Diffuse transmission through thin translucent shells is not a
+            // caustic; it ends the chain like any other rough bounce.
+            let refracted=next.transmitted==1u && next.glossy==1u && through>0.0;
+            if refracted || specular_event {caustic_chain=caustic_receiver;}
+            else {caustic_receiver=origin_weight>=1.0;caustic_chain=false;}
         }
         previous_volume=false;
         crossed_glass=crossed_glass || next.transmitted==1u;

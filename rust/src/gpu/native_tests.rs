@@ -541,6 +541,65 @@ fn native_subsurface_backlight_matches_cpu() {
 }
 
 #[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_glass_without_caustics_matches_cpu_and_does_not_sparkle() {
+    // The small test emitter lights the floor through slightly rough glass.
+    // Without glass caustics, translucent shadows carry that light and no
+    // path reaches the emitter through the pane by chance.
+    let mut doc = crate::emitters::test_scene();
+    let mut glass = crate::document::material("pane", [1.; 3], 0., 0.15);
+    crate::document::set_input(&mut glass, "transmission_weight", [1.; 3]);
+    crate::document::set_input(&mut glass, "geometry_thin_walled", [1.; 3]);
+    doc.materials.push(glass);
+    doc.triangles.push(crate::document::Triangle {
+        positions: [[-3., -3., 0.5], [5., -3., 0.5], [-3., 5., 0.5]],
+        normals: [[0., 0., 1.]; 3],
+        uv: [[0.; 2]; 3],
+        colors: None,
+        uv1: None,
+        material: 2,
+    });
+    let context = device(wgpu::Limits::default());
+    let mut req = request(doc);
+    req.camera.distance = 3.;
+    req.samples = 256;
+    req.bounces = 6;
+    let cpu = cpu(&req);
+    let gpu = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    // Floor pixels lit through the pane.
+    let region = |image: &ColorImage| {
+        let mut values = Vec::new();
+        for y in 13..18 {
+            for x in 13..18 {
+                values.push(f32::from(image.pixels[y * 32 + x].to_array()[0]));
+            }
+        }
+        values
+    };
+    let (cpu, gpu) = (region(&cpu), region(&gpu));
+    let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
+    assert!(
+        mean(&cpu) > 40.,
+        "the floor is lit through the pane: {cpu:?}"
+    );
+    assert!(
+        (mean(&cpu) - mean(&gpu)).abs() < 10.,
+        "CPU {} GPU {}",
+        mean(&cpu),
+        mean(&gpu)
+    );
+    let brightest = gpu.iter().copied().fold(0., f32::max);
+    assert!(
+        brightest < mean(&gpu) + 40.,
+        "no sparkles: brightest {brightest}, mean {}, {gpu:?}",
+        mean(&gpu)
+    );
+}
+
+#[test]
 #[ignore = "Requires a native compute GPU. Run cargo test native_compute_regression -- --ignored --nocapture"]
 fn native_compute_regression() {
     let context = Arc::new(device(wgpu::Limits::default()));

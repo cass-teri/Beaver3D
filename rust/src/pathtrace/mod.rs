@@ -497,12 +497,15 @@ impl TraceScene {
     /// probability, and interior media attenuate it by their extinction.
     /// Returns the transmittance and whether a translucent surface was crossed;
     /// `None` when the ray is blocked or misses its target emitter.
+    /// `full_share` passes the whole translucent share straight through
+    /// rather than only its smooth part; see `caustic_free_share`.
     fn shadow_transmittance(
         &self,
         origin: V3,
         direction: V3,
         target: Option<usize>,
         mut media: media::Media,
+        full_share: bool,
         rng: &mut Rng,
     ) -> Option<(V3, bool)> {
         let mut ray = Ray { origin, direction };
@@ -532,7 +535,12 @@ impl TraceScene {
             if probability <= 0. {
                 return None;
             }
-            transmittance = mul(product(transmittance, weight), probability);
+            let share = if full_share {
+                caustic_free_share(probability, reference.p[1][2])
+            } else {
+                probability
+            };
+            transmittance = mul(product(transmittance, weight), share);
             crossed = true;
             if !s.layers.thin {
                 let priority = self.materials[material].dielectric_priority;
@@ -1010,6 +1018,9 @@ impl TraceScene {
         rng: &mut Rng,
     ) -> V3 {
         let light_at = |rgb| spectral.map_or(rgb, |sample: spectral::Sample| sample.light(rgb));
+        // Medium events start caustic paths that are omitted without glass
+        // caustics, so their shadow rays carry the whole translucent share.
+        let full_share = self.translucent_shadows;
         let mut total = [0.; 3];
         for (index, ((direction, intensity), color)) in o
             .directions()
@@ -1024,7 +1035,7 @@ impl TraceScene {
             let radius = if index == 0 { o.shadow_softness } else { 0. };
             let wi = Self::studio_direction(direction, frame, radius, rng);
             if let Some((transmittance, _)) =
-                self.shadow_transmittance(position, wi, None, media, rng)
+                self.shadow_transmittance(position, wi, None, media, full_share, rng)
             {
                 let phase = henyey_greenstein(g, dot(incident, wi));
                 total = add(
@@ -1042,6 +1053,7 @@ impl TraceScene {
                 light.direction,
                 Some(light.triangle),
                 media,
+                full_share,
                 rng,
             )
         {
@@ -1064,7 +1076,7 @@ impl TraceScene {
             let wi = o.environment_world(direction);
             if pdf > 0.
                 && let Some((transmittance, crossed)) =
-                    self.shadow_transmittance(position, wi, None, media, rng)
+                    self.shadow_transmittance(position, wi, None, media, full_share, rng)
             {
                 let phase = henyey_greenstein(g, dot(incident, wi));
                 let weight = if crossed { 1. } else { mis(pdf, phase) };
@@ -1538,6 +1550,12 @@ impl TraceScene {
         // sampling, so their chains start with no straight-through share.
         let mut chain_probability = 0.;
         let mut chain_crossed = false;
+        // Glass caustics off (translucent shadows active): light reached from a
+        // diffuse point or medium event only through refractive crossings of
+        // translucent surfaces and mirror-smooth bounces is a caustic. It is
+        // omitted; the receiver's shadow rays carry the straight-through light.
+        let mut caustic_receiver = false;
+        let mut caustic_chain = false;
         let spectral = (o.transport.spectrum != crate::viewport::Spectrum::Rgb)
             .then(|| spectral::Sample::new(o.transport.spectrum, rng.next()));
         let caustics = self.caustics.as_ref().filter(|_| spectral.is_none());
@@ -1586,7 +1604,9 @@ impl TraceScene {
                         mis(pdf, self.environment_pdf(ray.direction, n, o))
                     }
                 });
-                let complement = if chain_crossed {
+                let complement = if caustic_chain {
+                    0.
+                } else if chain_crossed {
                     1. - chain_probability
                 } else {
                     1.
@@ -1687,6 +1707,8 @@ impl TraceScene {
                         previous_volume = true;
                         chain_probability = 1.;
                         chain_crossed = false;
+                        caustic_receiver = true;
+                        caustic_chain = false;
                         environment_weight = [1.; 3];
                         path_light_mask = Some(medium_mask);
                         photon_chain = false;
@@ -1799,7 +1821,9 @@ impl TraceScene {
             } else {
                 s.emission
             };
-            let complement = if chain_crossed {
+            let complement = if caustic_chain {
+                0.
+            } else if chain_crossed {
                 1. - chain_probability
             } else {
                 1.
@@ -1909,6 +1933,21 @@ impl TraceScene {
             // translucent shadows they pass smooth translucent surfaces; such
             // samples are not reachable by BSDF sampling, so they take no MIS.
             let origin_weight = shadow_origin_weight(&s);
+            // Diffuse points start the caustic paths that are omitted without
+            // glass caustics, so their shadow rays carry the whole translucent share.
+            let full_share = self.translucent_shadows && origin_weight >= 1.;
+            // Light refracted through this surface toward the diffuse point
+            // that reached it is carried by that point's shadow rays.
+            let hide_refraction = self.translucent_shadows
+                && caustic_receiver
+                && self.translucent_transmission(&s, wo) > 0.;
+            let without_refraction = |layers: &bsdf::Layers, wi: V3, f: V3| {
+                if hide_refraction && dot(s.normal, wi) < 0. {
+                    layers.environment_diffuse(s.normal, wo, wi)
+                } else {
+                    f
+                }
+            };
             let transmitted_media = if s.layers.thin {
                 media
             } else {
@@ -1925,6 +1964,7 @@ impl TraceScene {
                     wi,
                     target,
                     start,
+                    full_share,
                     rng,
                 )
                 .map(|(transmittance, crossed)| {
@@ -1958,7 +1998,8 @@ impl TraceScene {
                     && (!(primary && reflection) || dot(s.normal, wi) > 0.)
                     && let Some((transmittance, _)) = shade(wi, None, rng)
                 {
-                    let f = s.layers.eval(s.normal, wo, wi, eta).0;
+                    let f =
+                        without_refraction(&s.layers, wi, s.layers.eval(s.normal, wo, wi, eta).0);
                     radiance.add(
                         mul(
                             product(
@@ -1978,6 +2019,7 @@ impl TraceScene {
             {
                 let (wi, pdf) = (light.direction, light.pdf);
                 let (f, bsdf_pdf) = continuation.eval(s.normal, wo, wi, eta);
+                let f = without_refraction(&continuation, wi, f);
                 let mut weighted = mul(f, if crossed { 1. } else { mis(pdf, bsdf_pdf) });
                 if restrict_diffuse {
                     let (full, _) = s.layers.eval(s.normal, wo, wi, eta);
@@ -2011,7 +2053,7 @@ impl TraceScene {
                 let f = if reflection_hidden {
                     continuation.environment_diffuse(s.normal, wo, wi)
                 } else {
-                    f
+                    without_refraction(&continuation, wi, f)
                 };
                 let mut weighted = mul(f, if crossed { 1. } else { mis(pdf, bsdf_pdf) });
                 if restrict_diffuse
@@ -2133,6 +2175,15 @@ impl TraceScene {
                 } else {
                     chain_probability = origin_weight;
                     chain_crossed = false;
+                }
+                // Diffuse transmission through thin translucent shells is not a
+                // caustic; it ends the chain like any other rough bounce.
+                let refracted = next.transmitted && next.glossy && through > 0.;
+                if refracted || continuation.caustic_specular(&next) {
+                    caustic_chain = caustic_receiver;
+                } else {
+                    caustic_receiver = origin_weight >= 1.;
+                    caustic_chain = false;
                 }
             }
             previous_volume = false;
@@ -2420,6 +2471,13 @@ struct EmitterLight {
 /// Henyey-Greenstein phase function value for the cosine between the incident
 /// propagation direction and the scattered direction, as sampled by
 /// `bsdf::phase_direction`.
+/// Adobe's straight-through probability is the translucent share scaled by
+/// (1 - specular roughness); the rough remainder is left to scattered paths.
+/// Without glass caustics, scattered paths from diffuse points no longer carry
+/// light through these surfaces, so shadow rays take the whole translucent share.
+fn caustic_free_share(probability: f32, roughness: f32) -> f32 {
+    (probability / (1. - roughness.clamp(0., 1.)).max(1e-6)).min(1.)
+}
 fn henyey_greenstein(g: f32, cosine: f32) -> f32 {
     let g = g.clamp(-0.999, 0.999);
     let denominator = (1. + g * g - 2. * g * cosine).max(1e-12);
@@ -3417,6 +3475,7 @@ mod tests {
                 direction,
                 Some(2),
                 media::Media::new(false),
+                false,
                 &mut Rng::new(0, 0),
             )
         };
@@ -3438,6 +3497,114 @@ mod tests {
         doc.materials[2]["inputs"]["specular_roughness"] = json!({"value":[0.,0.,0.]});
         doc.materials[2]["inputs"]["transmission_weight"] = json!({"value":[0.,0.,0.]});
         assert!(measure(&doc, true).is_none(), "opaque surfaces still block");
+    }
+    /// A pixel of the test scene with a pane covering the whole floor between
+    /// the floor and the small emitter: the mean and the brightest single
+    /// sample over `samples`.
+    fn through_pane(
+        pane: serde_json::Value,
+        translucent: bool,
+        (x, y): (usize, usize),
+        samples: u32,
+    ) -> (V3, f32) {
+        let cancel = AtomicBool::new(false);
+        let mut doc = crate::emitters::test_scene();
+        doc.materials.push(pane);
+        doc.triangles.push(Triangle {
+            positions: [[-3., -3., 0.5], [5., -3., 0.5], [-3., 5., 0.5]],
+            normals: [[0., 0., 1.]; 3],
+            uv: [[0.; 2]; 3],
+            colors: None,
+            uv1: None,
+            material: 2,
+        });
+        let mut scene = TraceScene::new(&doc, SceneAssets::new(&doc), &cancel).unwrap();
+        scene.translucent_shadows = translucent;
+        let camera = Camera {
+            yaw: 0.,
+            pitch: 0.,
+            roll: 0.,
+            distance: 3.,
+            ..Default::default()
+        };
+        let mut options = options();
+        options.key = 0.;
+        options.fill = 0.;
+        options.ambient = 0.;
+        let frame = CameraFrame::new(&camera, &options, [32, 32]);
+        let mut mean = [0.; 3];
+        let mut brightest: f32 = 0.;
+        for sample in 0..samples {
+            let mut rng = Rng::new(y * 32 + x, sample);
+            let ray = frame.ray(x as f32 + rng.next(), y as f32 + rng.next());
+            let value = scene.trace(ray, &frame, &options, 6, &mut rng).beauty;
+            brightest = brightest.max(value[0]);
+            for c in 0..3 {
+                mean[c] += value[c] / samples as f32;
+            }
+        }
+        (mean, brightest)
+    }
+    // Floor lit through the pane, and the emitter seen directly through it.
+    const FLOOR: (usize, usize) = (15, 15);
+    const LIGHT: (usize, usize) = (18, 14);
+    #[test]
+    fn caustic_paths_are_omitted_without_glass_caustics() {
+        // Slightly rough clear glass. Path-traced caustics are the unbiased
+        // reference for the light through the pane, but reach the small
+        // emitter only by chance; that is what sparkles after denoising.
+        let mut glass = material("pane", [1.; 3], 0., 0.15);
+        set_input(&mut glass, "transmission_weight", [1.; 3]);
+        set_input(&mut glass, "geometry_thin_walled", [1.; 3]);
+        let samples = 16384;
+        let (traced, traced_peak) = through_pane(glass.clone(), false, FLOOR, samples);
+        let (straight, straight_peak) = through_pane(glass.clone(), true, FLOOR, samples);
+        assert!(traced[0] > 0.05, "{traced:?}");
+        // Straight-through shadows keep the energy...
+        let ratio = straight[0] / traced[0];
+        assert!((0.85..1.15).contains(&ratio), "{straight:?} vs {traced:?}");
+        // ...without single samples that find the emitter by chance.
+        assert!(
+            straight_peak * 4. < straight[0] * 16.,
+            "brightest sample {straight_peak} for mean {straight:?}"
+        );
+        assert!(
+            straight_peak * 50. < traced_peak,
+            "brightest samples {straight_peak} vs {traced_peak}"
+        );
+        // Looking at the emitter through the glass is not a caustic.
+        let (seen, _) = through_pane(glass.clone(), false, LIGHT, 1024);
+        let (seen_straight, _) = through_pane(glass, true, LIGHT, 1024);
+        assert!(seen[0] > 0.01, "{seen:?}");
+        assert!(
+            (seen_straight[0] / seen[0] - 1.).abs() < 0.05,
+            "{seen_straight:?} vs {seen:?}"
+        );
+    }
+    #[test]
+    fn diffuse_light_through_thin_shells_is_kept_without_caustics() {
+        // A thin translucent shell (lampshade, leaf or the Playground figurine)
+        // passes most light diffusely; that is not a caustic and must still
+        // reach the floor. Its clear share makes it a translucent-shadow crossing.
+        let mut shell = material("shell", [0.9; 3], 0., 0.6);
+        set_input(&mut shell, "geometry_thin_walled", [1.; 3]);
+        set_input(&mut shell, "transmission_weight", [0.3; 3]);
+        set_input(&mut shell, "subsurface_weight", [1.; 3]);
+        set_input(&mut shell, "subsurface_color", [0.9; 3]);
+        let samples = 16384;
+        let (traced, _) = through_pane(shell.clone(), false, FLOOR, samples);
+        let (kept, _) = through_pane(shell, true, FLOOR, samples);
+        assert!(traced[0] > 1e-3, "{traced:?}");
+        let ratio = kept[0] / traced[0];
+        assert!((0.85..1.15).contains(&ratio), "{kept:?} vs {traced:?}");
+    }
+    #[test]
+    fn caustic_free_shadows_carry_the_whole_translucent_share() {
+        // Adobe's probability is translucency * (1 - roughness).
+        assert!((caustic_free_share(0.85 * 0.7, 0.3) - 0.85).abs() < 1e-6);
+        assert!((caustic_free_share(0.9, 0.) - 0.9).abs() < 1e-6);
+        assert_eq!(caustic_free_share(0.5, 1.), 1.);
+        assert_eq!(caustic_free_share(1., 0.2), 1.);
     }
     #[test]
     fn media_keep_every_channel_and_sample_lights_from_inside() {
