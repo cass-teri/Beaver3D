@@ -183,6 +183,32 @@ class SendTests(unittest.TestCase):
             self.assertEqual(failure['summary'], 'RuntimeError: Painter is busy')
             self.assertFalse((directory / 'PainterResult.json').exists())
 
+    def test_materials_are_checked_before_mesh_changes_and_applied_afterwards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            painter = FakePainter()
+            with patch.object(painter_send, 'transfer_materials', side_effect=[True, {'materials': 2, 'warnings': []}]) as transfer:
+                message, _ = self.run_send(painter, pathlib.Path(temp), materials='materials.json')
+            self.assertIn('Transferred 2 OpenPBR materials', message)
+            self.assertEqual(transfer.call_args_list[0].args[0], 'materials.json')
+            self.assertEqual(transfer.call_args_list[1].kwargs, {'apply': True})
+            with patch.object(painter_send, 'transfer_materials', side_effect=RuntimeError('OpenPBR unavailable')):
+                other = FakePainter()
+                with self.assertRaisesRegex(RuntimeError, 'OpenPBR unavailable'):
+                    self.run_send(other, pathlib.Path(temp), materials='materials.json')
+                self.assertEqual(other.created, [])
+
+    def test_linked_return_never_replaces_painter_materials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            project = directory / 'Hero.spp'
+            project.touch()
+            painter = FakePainter(project, [FakeTextureSet('body', 'body')])
+            with patch.object(painter_send, 'transfer_materials') as transfer:
+                message, _ = self.run_send(painter, directory, project=str(project),
+                                           names=['body'], materials='must-not-be-read.json')
+            transfer.assert_not_called()
+            self.assertIn('Preserved Painter layers', message)
+
 
 
 if __name__ == '__main__':

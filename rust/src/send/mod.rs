@@ -6,6 +6,7 @@
 //! models came from, or creates a new project. Both run in the background.
 pub(crate) mod mesh;
 pub(crate) mod painter;
+mod painter_materials;
 pub(crate) mod zbrush;
 
 use crate::{ACCENT, BeaverApp, controls, document::Document, goz, models, rebuilt};
@@ -211,7 +212,7 @@ pub(crate) fn plan(doc: &Document, target: Target, ids: &[u64], new_project: boo
             if new_project || projects.is_empty() {
                 plan.painter = Some(painter::Destination::New);
                 plan.summary = format!(
-                    "Creates a new Painter project from {}.",
+                    "Creates a new Painter project with mesh, textures and OpenPBR materials from {}.",
                     count(plan.ids.len(), "model", "models")
                 );
             } else if let [project] = projects.as_slice() {
@@ -352,6 +353,7 @@ impl BeaverApp {
                     painter::Destination::New => self.doc.name.clone(),
                 };
                 let request = painter::Request {
+                    materials: painter_materials::collect(&self.doc, &self.assets, &meshes, &names),
                     meshes,
                     names,
                     destination,
@@ -482,7 +484,7 @@ impl BeaverApp {
             .show(ctx, |ui| {
                 ui.label(match dialog.target {
                     Target::ZBrush => "Models from ZBrush update their SubTools; others become new SubTools. Positions are sent as they are in Beaver, including moves and retopology.",
-                    Target::Painter => "Sends the mesh, UVs and surface assignments. Texture Sets match surface names and existing paint layers stay. Beaver does not save the Painter project.",
+                    Target::Painter => "Sends the mesh, textures and OpenPBR materials. Texture Sets match surface names; editable Beaver3D material groups preserve existing paint layers. Requires Painter 12.1 or newer. Beaver does not save the Painter project.",
                 });
                 ui.horizontal(|ui| {
                     if ui.small_button("All").clicked() {

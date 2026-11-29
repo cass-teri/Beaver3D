@@ -9,13 +9,21 @@ from unittest.mock import patch
 
 
 class ExportTests(unittest.TestCase):
+    def test_callable_string_name_is_read_without_deprecation(self):
+        class CallableName(str):
+            def __call__(self):
+                raise AssertionError('Deprecated string property was called')
+
+        self.check_export(['BaseColor', 'Roughness', 'Metallic', 'Emissive', 'Opacity'],
+                          name=CallableName('Renamed'))
+
     def test_openpbr_channel_names(self):
         self.check_export(['BaseColor', 'SpecularRoughness', 'BaseMetalness', 'EmissionColor', 'Opacity'])
 
     def test_legacy_channel_names(self):
         self.check_export(['BaseColor', 'Roughness', 'Metallic', 'Emissive', 'Opacity'])
 
-    def check_export(self, channel_names):
+    def check_export(self, channel_names, name=lambda: 'Renamed'):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp)
             configs = []
@@ -35,7 +43,7 @@ class ExportTests(unittest.TestCase):
             available = [types.SimpleNamespace(name=n) for n in channel_names]
             # Match the API's enum-keyed channel dictionary.
             stack = types.SimpleNamespace(all_channels=lambda: available)
-            texture_api.all_texture_sets = lambda: [types.SimpleNamespace(name=lambda: 'Renamed', original_name='Original', get_stack=lambda: stack)]
+            texture_api.all_texture_sets = lambda: [types.SimpleNamespace(name=name, original_name='Original', get_stack=lambda: stack)]
             package = types.ModuleType('substance_painter')
             package.export = export_api
             package.textureset = texture_api

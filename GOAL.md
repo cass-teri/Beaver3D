@@ -108,6 +108,13 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [x] Build the Windows release in `rust/target/openai-mcp` and refresh the stable MCP bridge. The normal release output remains blocked by an executable lock.
   - [x] Fix Painter's UV-tile rejection of the OpenPBR playground's ice cubes: snap exported UVs within 0.000001 of integer tile edges, preserving scene UVs and real crossings. Pass 15 send regressions and five Python bridge tests; checking all 4,393,566 faces of the original hand-off with the correction leaves zero tile crossings. A live Painter retry still needs the rebuilt app relaunched.
   - [ ] Transfer textures and OpenPBR materials alongside the Painter mesh.
+    - [x] Match Texture Sets by original/current names; import maps into editable Beaver3D groups, preserve existing paint, hide earlier hand-offs, and assign independent OpenPBR shader instances with constants and feature controls. Keep maps on shader-only inputs in labelled data channels and report the limitation.
+    - [x] Preserve ordinary source images; bake packed channels, multipliers, colour matrices, UV transforms and UDIM atlases into EXR tiles. Reproject secondary UVs and reorient their normal maps into the exported tangent basis; retain full source material JSON.
+    - [x] Pass 22 Rust send regressions and 11 Python bridge/material checks, including failure rollback. Prepare Harold's real saved project successfully: five materials and 29 maps.
+    - [x] Build the normal Windows release and refresh the stable MCP bridge.
+    - [x] Stop calling Painter's compatibility string properties during Texture Set matching and export; batch material edits and rollback to defer intermediate texture recomputation. Pass all 20 Python Painter regressions, including callable-name and batch/rollback checks.
+    - [x] Build the warning/batching fix in `rust/target/openai-mcp` and refresh the stable MCP bridge. The default release build reaches executable replacement but is blocked by the running app's lock.
+    - [ ] Confirm live material import in Painter. The OpenPBR playground send timed out during material import and restored its shader assignments; the deprecation warnings are fixed and edits are now batched, but the rebuilt app needs relaunching before a live retry. The prepared transfer remains in `rust/target/painter-material-qa` for retry.
   - [ ] Validate with ZBrush on Windows and macOS: SubTool orientation and UV direction, in-place updates keeping subdivision levels, and new SubTools.
   - [ ] Validate with Painter: reloading a real project's mesh after moves and retopology, the Texture Set check, and new projects with UDIMs and without UVs.
 

@@ -275,6 +275,7 @@ fn file_stem(name: &str) -> String {
 }
 
 pub(crate) struct Request {
+    pub(crate) materials: Vec<super::painter_materials::Material>,
     pub(crate) meshes: Vec<ModelMesh>,
     pub(crate) names: Vec<Vec<String>>,
     pub(crate) destination: Destination,
@@ -309,6 +310,20 @@ pub(crate) fn run(
     *progress.lock().unwrap() = "Writing the mesh for Painter…".into();
     write_obj(&mesh, &request.meshes, &request.names)
         .map_err(|e| format!("Could not write {}: {e}", mesh.display()))?;
+    // A linked project owns its editable material stack. Replacing it with
+    // evaluated fills would obscure its original masks, generators and shaders.
+    let materials = if matches!(request.destination, Destination::New) {
+        Some(super::painter_materials::write(
+            &folder,
+            &request.materials,
+            &request.meshes,
+            uses_udims(&request.meshes),
+            progress,
+            cancel,
+        )?)
+    } else {
+        None
+    };
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = temp.path();
     for (name, code) in [
@@ -316,6 +331,10 @@ pub(crate) fn run(
         (
             "painter_send.py",
             include_str!("../../tools/painter_send.py"),
+        ),
+        (
+            "painter_materials.py",
+            include_str!("../../tools/painter_materials.py"),
         ),
     ] {
         fs::write(dir.join(name), code).map_err(|e| e.to_string())?;
@@ -348,6 +367,9 @@ pub(crate) fn run(
         .arg(crate::usd::painter()?)
         .arg("--directory")
         .arg(dir);
+    if let Some(materials) = materials {
+        command.arg("--materials").arg(materials);
+    }
     if let Destination::Update(project) = &request.destination {
         command.arg("--project").arg(project);
     }

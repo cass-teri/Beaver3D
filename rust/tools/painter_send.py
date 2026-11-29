@@ -116,11 +116,22 @@ result = True
     wait_until_ready(directory)
 
 
+def transfer_materials(manifest, directory, apply=False):
+    script = pathlib.Path(__file__).with_name('painter_materials.py').read_text(encoding='utf-8')
+    return import_spp.remote(f'_beaver_material_manifest = {str(manifest)!r}\n'
+                             f'_beaver_apply_materials = {apply!r}\n' + script,
+                             directory, timeout=600)
+
+
 def send(args):
     directory = pathlib.Path(args.directory)
     mesh = pathlib.Path(args.mesh).resolve()
     names = json.loads(pathlib.Path(args.names).read_text(encoding='utf-8'))
     import_spp.start_painter(directory, args.painter, 'Send to Painter')
+    materials = getattr(args, 'materials', None)
+    if materials and not args.project:
+        import_spp.progress(directory, 'Checking Painter OpenPBR material support…')
+        transfer_materials(materials, directory)
     if args.project:
         project = pathlib.Path(args.project).resolve()
         import_spp.select_project(project, directory, f'send to {project.name} again')
@@ -141,6 +152,12 @@ def send(args):
         import_spp.progress(directory, 'Creating a Painter project from the mesh…')
         create_project(mesh, args.udim, args.unwrap, directory)
         message = 'Painter created a new project from the mesh.'
+    if materials and not args.project:
+        import_spp.progress(directory, 'Importing textures and OpenPBR materials into Painter…')
+        summary = transfer_materials(materials, directory, apply=True)
+        message += f" Transferred {summary['materials']} OpenPBR materials with textures into editable Beaver3D groups."
+        if summary['warnings']:
+            message += ' ' + '; '.join(summary['warnings']) + '.'
     if args.project:
         message += ' Preserved Painter layers, masks, generators, resources and shader settings.'
     return message + ' Review it in Painter and save when ready.'
@@ -150,6 +167,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--mesh', required=True)
     parser.add_argument('--names', required=True, help='JSON list of the mesh material names')
+    parser.add_argument('--materials', help='Prepared OpenPBR materials and texture paths')
     parser.add_argument('--painter', required=True)
     parser.add_argument('--directory', required=True, help='Folder for progress and reply files')
     parser.add_argument('--project', help='Saved .spp whose mesh is replaced')

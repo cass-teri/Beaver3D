@@ -27,7 +27,8 @@ for _source_name, _vector, _virtual in [
     ]})
 _manifest = {}
 for _index, _set in enumerate(_sets):
-    _name = _set.name()
+    _name = _set.name
+    _name = _name() if not isinstance(_name, str) and callable(_name) else _name
     _progress(f'Exporting texture set {_index + 1}/{len(_sets)}: {_name}…')
     _outputs = []
     _bindings = {}

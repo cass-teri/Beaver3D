@@ -843,13 +843,26 @@ may finish there.
 - Painter's open project is switched or closed only when it has no unsaved
   changes. Unsaved edits in the target project itself are kept. Beaver never saves
   the Painter project; review the result and save it in Painter.
-- Geometry, UVs, normals and surface assignments are sent, including moves and retopology.
+- Geometry, UVs, normals and surface assignments are sent, including moves and
+  retopology. In Painter 12.1 or newer, textures and OpenPBR material edits also
+  transfer into editable **Beaver3D OpenPBR** groups, with one fill per channel
+  and independent shader settings per Texture Set. Existing paint layers stay;
+  earlier Beaver groups are hidden and kept for review.
+- Ordinary maps retain their original image bytes. Texture multipliers, packed channels, colour/UV transforms and UDIM atlases are
+  baked into floating-point EXR tiles; secondary UV maps are rasterized into the
+  exported UV layout at up to 4096 pixels per edge. Colour maps use explicit sRGB
+  encoding; data and OpenGL normal maps use their corresponding colour spaces.
+  Painter exposes some OpenPBR inputs only as shader constants: their values
+  transfer, but textures on them are retained in labelled User channels and
+  reported rather than silently discarded. Layered shader stacks require a new
+  OpenPBR project. The full source material JSON is kept alongside the maps.
 - Each OBJ and its maps stay in a separate hand-off folder in Beaver3D's local cache (`%LOCALAPPDATA%\Beaver3D\Painter` on
   Windows, `~/Library/Caches/Beaver3D/Painter` on macOS) because Painter remembers
   it as the project mesh. Scenes imported from Painter before this change need one
   reimport of the `.spp` to link their surfaces; until then they create a new project.
 
-Tests: run `rust/tools/test_painter_usd.py` and `rust/tools/test_painter_send.py`
+Tests: run `rust/tools/test_painter_usd.py`, `rust/tools/test_painter_send.py`
+and `rust/tools/test_painter_materials.py`
 with the OpenUSD runtime Python.
 With Painter scripting enabled and a sample available, set `BEAVER_TEST_SPP`
 and run `cargo test --manifest-path rust/Cargo.toml painter_import_retains --
