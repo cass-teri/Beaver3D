@@ -9,7 +9,7 @@ struct Parameters {
     dispatch:vec4u, adaptive:vec4f,
 }
 struct Triangle {p0:vec4f,p1:vec4f,p2:vec4f,n0:vec4f,n1:vec4f,n2:vec4f,uv0:vec4f,uv1:vec4f,uv2:vec4f}
-// Internal nodes store the first node after their subtree. Leaves store a triangle range.
+// Binned-SAH BVH in child pairs: a branch (count 0) has children first and first+1; a leaf stores a triangle range.
 struct Node {low:vec3f,first:u32,high:vec3f,count:u32}
 struct Map {info:vec4u,transform:vec4f}
 struct Material {reference:array<vec4f,21>,base:vec4f,surface:vec4f,normal:vec4f,emission:vec4f,specular:vec4f,physical:vec4f,transmission:vec4f,volume:vec4f,coat:vec4f,coat_color:vec4f,fuzz:vec4f,fuzz_color:vec4f,subsurface:vec4f,subsurface_color:vec4f,optical:vec4f,scatter:vec4f,surface_tangent:vec4f,coat_normal:vec4f,coat_tangent:vec4f,photon:vec4u,paint:vec4f,maps:array<Map,42>}
@@ -144,17 +144,19 @@ fn sample_map(map:Map,uv:vec4f)->vec3f {
     return vec3f(pixel[channel]/alpha);
 }
 fn uv_at(t:Triangle,b:vec3f)->vec4f {return t.uv0*b.x+t.uv1*b.y+t.uv2*b.z;}
-fn box_hit(node:Node,origin:vec3f,inverse:vec3f,parallel:vec3<bool>,limit:f32)->bool {
+// Distance at which the ray enters the padded node box within limit, or NO_ENTRY.
+const NO_ENTRY:f32=3.0e38;
+fn box_entry(node:Node,origin:vec3f,inverse:vec3f,parallel:vec3<bool>,limit:f32)->f32 {
     let low=node.low-vec3f(1e-6);
     let high=node.high+vec3f(1e-6);
-    if any(parallel & ((origin<low) | (origin>high))) {return false;}
+    if any(parallel & ((origin<low) | (origin>high))) {return NO_ENTRY;}
     let a=(low-origin)*inverse;
     let b=(high-origin)*inverse;
     let entry=select(min(a,b),vec3f(-1e30),parallel);
     let exit=select(max(a,b),vec3f(1e30),parallel);
     let near=max(0.00001,max(entry.x,max(entry.y,entry.z)));
     let far=min(limit,min(exit.x,min(exit.y,exit.z)));
-    return near<=far;
+    return select(NO_ENTRY,near,near<=far);
 }
 fn triangle_hit(t:Triangle,index:u32,ray:Ray,limit:f32)->Hit {
     let e1=t.p1.xyz-t.p0.xyz;let e2=t.p2.xyz-t.p0.xyz;let p=cross(ray.direction,e2);let det=dot(e1,p);
@@ -164,59 +166,98 @@ fn triangle_hit(t:Triangle,index:u32,ray:Ray,limit:f32)->Hit {
     let distance=dot(e2,q)*inv;if distance<=0.00001||distance>=limit{return miss;}
     return Hit(distance,index,vec3f(1.0-u-v,u,v));
 }
+// Whether a ray stops at a triangle hit closer than any accepted so far:
+// cutouts, fractional presence, plates, finite USD lights and stochastic
+// alpha/translucent shadows. Shared by the software BVH and hardware ray
+// queries (hardware_traversal.wgsl).
+// presence samples fractional opacity stochastically; queries without it cut out at half.
+fn accept_hit(t:Triangle,index:u32,candidate:Hit,primary:bool,shadow:bool,plates:bool,presence:bool,target_index:u32,rng:ptr<function,u32>)->bool {
+    // Solid materials stop rays without reading their maps
+    // (GpuMaterial::traversal_flags). The general test below reaches
+    // the same decision but also draws an unused random number,
+    // because Naga evaluates both operands of ||.
+    let material=u32(t.p0.w);
+    let flags=materials[material].photon.y;
+    if (flags&1u)!=0u && (!shadow || index==target_index || params.reconstruction.y<=0.5
+        || params.reconstruction.w>0.5 || (flags&2u)!=0u) {return true;}
+    let m=materials[material];let opacity=m.surface.y*sample_map(m.maps[4],uv_at(t,candidate.bary)).x;
+    let plate = m.physical.z == 2.0;
+    // Finite USD lights do not cast shadows from other lights.
+    if (m.physical.z == 1.0 && (primary || (shadow && index!=target_index))) || (plate && !plates) {return false;}
+    var opaque=opacity>=0.5;
+    if shadow && index==target_index {
+        // Emitter samples weight their emission by presence instead.
+        opaque=opacity>0.0;
+    } else if plate || (presence && !shadow) {
+        // OpenPBR opacity is fractional presence, which the reference
+        // BSDF leaves to the renderer: traced paths pass through stochastically.
+        opaque = opacity >= 1.0 || (opacity > 0.0 && random(rng) < opacity);
+    } else if shadow && params.reconstruction.y>0.5 {
+        // Translucent shadows weight transmission explicitly.
+        var transmission=0.0;
+        if params.reconstruction.w<=0.5 {
+            let uv=uv_at(t,candidate.bary);
+            let metal=clamp(m.base.w*sample_map(m.maps[1],uv).x,0.0,1.0);
+            transmission=clamp(m.transmission.x*sample_map(m.maps[11],uv).x,0.0,1.0)*(1.0-metal);
+        }
+        let blocking=clamp(opacity,0.0,1.0)*(1.0-transmission);
+        opaque=blocking>=1.0 || (blocking>0.0 && random(rng)<blocking);
+    }
+    return opaque;
+}
+// BEGIN SOFTWARE TRAVERSAL
+// Ordered traversal of the binned-SAH BVH (pathtrace/bvh.rs): children are
+// stored in pairs, the nearer child is visited first, and a deferred child is
+// skipped once a closer hit is accepted. Leaves are at most 60 deep (bvh.rs
+// MAX_DEPTH), so 64 deferred entries suffice.
 fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,presence:bool,target_index:u32,rng:ptr<function,u32>)->Hit {
     var closest=Hit(1e30,MISS,vec3f(0.0));
+    if params.scene.y==0u {return closest;}
     let parallel=abs(ray.direction)<vec3f(1e-12);
     let inverse=1.0/select(ray.direction,vec3f(1.0),parallel);
-    var cursor=0u;
-    while cursor<params.scene.y && page_fault==0u {
-        let node=nodes[cursor];
-        cursor+=1u;
-        if !box_hit(node,ray.origin,inverse,parallel,closest.distance) {
-            if node.count==0u {cursor=node.first;}
-            continue;
-        }
+    var node=nodes[0];
+    if box_entry(node,ray.origin,inverse,parallel,closest.distance)>=NO_ENTRY {return closest;}
+    var stack:array<u32,64>;
+    var deferred=0u;
+    loop {
+        if page_fault!=0u {break;}
+        var descend=false;
         if node.count!=0u {
             for(var i=0u;i<node.count;i++) {
                 let index=node.first+i;let t=triangle_at(index);
                 if page_fault!=0u {break;}
                 let candidate=triangle_hit(t,index,ray,closest.distance);
                 if candidate.index!=MISS {
-                    // Solid materials stop rays without reading their maps
-                    // (GpuMaterial::traversal_flags). The general test below reaches
-                    // the same decision but also draws an unused random number,
-                    // because Naga evaluates both operands of ||.
-                    let material=u32(t.p0.w);
-                    let flags=materials[material].photon.y;
-                    if (flags&1u)!=0u && (!shadow || index==target_index || params.reconstruction.y<=0.5
-                        || params.reconstruction.w>0.5 || (flags&2u)!=0u) {closest=candidate;continue;}
-                    let m=materials[material];let opacity=m.surface.y*sample_map(m.maps[4],uv_at(t,candidate.bary)).x;
-                    let plate = m.physical.z == 2.0;
-                    // Finite USD lights do not cast shadows from other lights.
-                    if (m.physical.z == 1.0 && (primary || (shadow && index!=target_index))) || (plate && !plates) {continue;}
-                    var opaque=opacity>=0.5;
-                    if shadow && index==target_index {
-                        opaque=opacity>0.0;
-                    } else if plate || (presence && !shadow) {
-                        opaque = opacity >= 1.0 || (opacity > 0.0 && random(rng) < opacity);
-                    } else if shadow && params.reconstruction.y>0.5 {
-                        // Translucent shadows weight transmission explicitly.
-                        var transmission=0.0;
-                        if params.reconstruction.w<=0.5 {
-                            let uv=uv_at(t,candidate.bary);
-                            let metal=clamp(m.base.w*sample_map(m.maps[1],uv).x,0.0,1.0);
-                            transmission=clamp(m.transmission.x*sample_map(m.maps[11],uv).x,0.0,1.0)*(1.0-metal);
-                        }
-                        let blocking=clamp(opacity,0.0,1.0)*(1.0-transmission);
-                        opaque=blocking>=1.0 || (blocking>0.0 && random(rng)<blocking);
-                    }
-                    if opaque {closest=candidate;}
+                    if accept_hit(t,index,candidate,primary,shadow,plates,presence,target_index,rng) {closest=candidate;}
                 }
             }
+        } else {
+            let a=nodes[node.first];let b=nodes[node.first+1u];
+            let near_a=box_entry(a,ray.origin,inverse,parallel,closest.distance);
+            let near_b=box_entry(b,ray.origin,inverse,parallel,closest.distance);
+            if min(near_a,near_b)<NO_ENTRY {
+                if near_a<=near_b {
+                    if near_b<NO_ENTRY && deferred<64u {stack[deferred]=node.first+1u;deferred++;}
+                    node=a;
+                } else {
+                    if near_a<NO_ENTRY && deferred<64u {stack[deferred]=node.first;deferred++;}
+                    node=b;
+                }
+                descend=true;
+            }
         }
+        if descend {continue;}
+        var resumed=false;
+        while deferred>0u {
+            deferred--;
+            let next=nodes[stack[deferred]];
+            if box_entry(next,ray.origin,inverse,parallel,closest.distance)<NO_ENTRY {node=next;resumed=true;break;}
+        }
+        if !resumed {break;}
     }
     return closest;
 }
+// END SOFTWARE TRAVERSAL
 fn hit_camera(ray:Ray,primary:bool)->Hit {
     var unused_rng=0u;
     return closest_hit(ray,primary,false,false,false,MISS,&unused_rng);

@@ -62,3 +62,16 @@ along with the existing native fixtures, were not run. Native pipeline compilati
 by a normal Cargo build; that build validates and packages WGSL with Naga.
 The paging fixture now budgets 2 MiB so the shared OpenPBR LUT and a small page
 cache fit; its old 1 MiB budget could not contain the LUT itself.
+
+## SAH BVH traversal
+
+The shared CPU/GPU BVH uses a binned surface-area heuristic and visits the nearer child first.
+
+Measured in a Linux workspace without a hardware GPU:
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| Box / triangle tests per ray, 2.7M-triangle interior, CPU | 226 / 17 | 66 / 3 |
+| CPU traversal per ray: camera, bounce, shadow | 4.9, 6.7, 3.4 µs | 0.9, 1.2, 0.7 µs |
+| Fixed-seed CPU render, 493,318 triangles, 160², 4 spp | 3.04 s | 1.85 s, bit-identical |
+| GPU software traversal, lavapipe, 822,150 triangles | 0.80 Mrays/s | 1.87 Mrays/s |

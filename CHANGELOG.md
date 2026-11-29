@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The BVH, shared by the CPU and GPU tracers, is built with a binned surface area heuristic on all cores instead of median splits, and traversed nearest child first, skipping subtrees beyond the closest accepted hit. On a 2.7-million-triangle interior test scene a ray tests 66 boxes and 3 triangles instead of 226 and 17, and CPU traversal is about 5 times faster with identical hits. Fixed-seed CPU renders are bit-identical and 1.6 times faster; GPU software traversal is 2.3 times faster on software Vulkan. Stochastic opacity sees hits in a different order, so only its noise changes.
+
 - Render OpenPBR **Opacity** (`geometry_opacity`) as partial presence, as the reference implementation leaves to renderers. Camera and scattered rays now pass through the missing share of a partially opaque surface instead of treating 0.5 and above as solid and anything lower as absent. Light samples and photons weight partially present emitters by presence, so light and BSDF sampling agree. The OpenPBR Playground's thin-walled bottle (opacity 0.625) previously rendered fully opaque, as saturated green glass. Ambient occlusion, subsurface boundaries and denoiser guides keep the half-coverage cutout. CPU and GPU tracers.
   - MCP `get_material` and `set_material` include **Thin walled** (`geometry_thin_walled`).
 
