@@ -84,6 +84,59 @@ impl Session {
 }
 
 #[test]
+fn idle_refinement_is_read_only_to_mcp_and_ignored_by_presets_and_undo() {
+    let mut session = Session::new();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("preset.json");
+    for enabled in [false, true] {
+        session.app.set_idle_refinement(enabled);
+        let exposure = session.app.settings["exposure"].clone();
+        assert!(
+            session
+                .refused(
+                    "set_settings",
+                    json!({"values": {
+                        "rustPathTracing": !enabled, "exposure": 2
+                    }})
+                )
+                .contains("user-only")
+        );
+        assert_eq!(session.app.settings["exposure"], exposure);
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "beaverPreset":{"version":1,"scope":"render-settings"},
+                "rustPathTracing": !enabled, "exposure": 1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        session.ok("load_preset", json!({"path":path}));
+        assert_eq!(session.app.path_preview_enabled(), enabled);
+        session.ok("undo", json!({}));
+        assert_eq!(session.app.path_preview_enabled(), enabled);
+        let settings = text(&session.ok("get_settings", json!({"keys":["rustPathTracing"]})));
+        assert!(
+            settings.contains(&format!("rustPathTracing = {enabled}")),
+            "{settings}"
+        );
+        assert!(settings.contains("User-only"));
+        for preset in [
+            json!({"rustPathTracing":!enabled}),
+            json!({
+                "beaverPreset":{"version":1,"scope":"render-settings"},
+                "rustPathTracing":!enabled
+            }),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&preset).unwrap()).unwrap();
+            session.ok("studio_preset", json!({"action":"load","path":path}));
+            assert_eq!(session.app.path_preview_enabled(), enabled);
+            assert_eq!(session.app.settings["rustPathTracing"], enabled);
+        }
+    }
+}
+
+#[test]
 fn application_camera_light_and_model_controls_round_trip() {
     let mut session = Session::new();
     session.app.doc.usd = Some(

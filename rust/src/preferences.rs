@@ -7,6 +7,8 @@ use std::{
 };
 
 const RECENT_LIMIT: usize = 10;
+pub(crate) const IDLE_REFINEMENT: &str = "rustPathTracing";
+const IDLE_REFINEMENT_PREFERENCE: &str = "refineViewportWhenIdle";
 
 #[derive(Clone, Copy)]
 pub(crate) enum RecentKind {
@@ -98,6 +100,23 @@ impl Preferences {
         if let Some(settings) = settings.as_object_mut() {
             settings.extend(self.values.output.clone());
         }
+        self.apply_idle_refinement(settings);
+    }
+
+    /// User-only viewport preference. Ignore legacy scene/output values, which
+    /// could have been enabled by a preset rather than by the user.
+    pub(crate) fn idle_refinement(&self) -> bool {
+        self.flag(IDLE_REFINEMENT_PREFERENCE, false)
+    }
+
+    pub(crate) fn set_idle_refinement(&mut self, enabled: bool) -> io::Result<()> {
+        self.set(IDLE_REFINEMENT_PREFERENCE, Value::Bool(enabled))
+    }
+
+    /// Mirror the preference for settings inspection; rendering reads the
+    /// preference itself, never this scene-owned copy.
+    pub(crate) fn apply_idle_refinement(&self, settings: &mut Value) {
+        settings[IDLE_REFINEMENT] = Value::Bool(self.idle_refinement());
     }
 
     pub(crate) fn set_output(&mut self, key: &str, value: Value) -> io::Result<()> {
@@ -196,6 +215,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn idle_refinement_defaults_off_ignores_legacy_output_and_persists_user_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let mut preferences = Preferences::read(Some(path.clone()));
+        preferences
+            .set_output(IDLE_REFINEMENT, json!(true))
+            .unwrap();
+        assert!(!preferences.idle_refinement());
+        for enabled in [true, false] {
+            preferences.set_idle_refinement(enabled).unwrap();
+            preferences = Preferences::read(Some(path.clone()));
+            let mut settings = json!({"rustPathTracing": !enabled});
+            preferences.apply_output(&mut settings);
+            assert_eq!(preferences.idle_refinement(), enabled);
+            assert_eq!(settings[IDLE_REFINEMENT], enabled);
+        }
+    }
+
+    #[test]
     fn keeps_separate_bounded_recent_histories_across_launches() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
@@ -240,7 +278,10 @@ mod tests {
         let preferences = Preferences::read(Some(path));
         let mut settings = json!({"resolution": 2048, "focalLength": 50.0});
         preferences.apply_output(&mut settings);
-        assert_eq!(settings, json!({"resolution": 4096, "focalLength": 50.0}));
+        assert_eq!(
+            settings,
+            json!({"resolution": 4096, "focalLength": 50.0, "rustPathTracing": false})
+        );
         assert!(!preferences.flag("compositionGuides", true));
     }
 }

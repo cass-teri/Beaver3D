@@ -501,6 +501,7 @@ impl BeaverApp {
             self.doc = previous.doc;
             self.assets = previous.assets;
             self.settings = previous.settings;
+            self.preferences.apply_idle_refinement(&mut self.settings);
             self.camera = previous.camera;
             self.selected = previous.selected;
             self.selected_model = previous.selected_model;
@@ -536,6 +537,7 @@ impl BeaverApp {
         self.shutter_geometry = None;
         self.usd_request = json!({"name":self.doc.name});
         self.settings = settings;
+        self.preferences.apply_idle_refinement(&mut self.settings);
         self.restore_saved_camera();
         self.light_angle = self.settings["rustLightAngle"].as_f64().unwrap_or(0.8) as f32;
         let rig = self.settings["lighting"].clone();

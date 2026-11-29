@@ -114,7 +114,7 @@ impl Target {
 
     fn preset_settings(self) -> &'static [&'static str] {
         match self {
-            Self::Preview => &["rustPathTracing", "rustPreviewWidth", "rustPreviewSamples"],
+            Self::Preview => &["rustPreviewWidth", "rustPreviewSamples"],
             Self::Final => &[
                 "rustExportPathTracing",
                 "resolution",
@@ -1175,7 +1175,17 @@ impl BeaverApp {
         self.number("pathTraceBounces", 12.).clamp(1., 128.) as u32
     }
     pub(crate) fn path_preview_enabled(&self) -> bool {
-        self.settings["rustPathTracing"].as_bool().unwrap_or(true) && !self.wire
+        self.preferences.idle_refinement() && !self.wire
+    }
+
+    /// Called only by the checkbox and its settings-search equivalent.
+    pub(crate) fn set_idle_refinement(&mut self, enabled: bool) {
+        if let Err(error) = self.preferences.set_idle_refinement(enabled) {
+            self.status = format!("Could not save preferences: {error}");
+        }
+        self.preferences.apply_idle_refinement(&mut self.settings);
+        self.reset_refinement();
+        self.dirty = true;
     }
     fn update_render_preview(&mut self, ctx: &egui::Context, image: egui::ColorImage) {
         if let Some(texture) = &mut self.output_texture {
@@ -1787,16 +1797,14 @@ impl BeaverApp {
                 .color(Color32::GRAY),
             );
         }
-        let mut preview = self.settings["rustPathTracing"].as_bool().unwrap_or(true);
+        let mut preview = self.preferences.idle_refinement();
         if controls::row(
             ui,
             egui::Checkbox::new(&mut preview, "Refine viewport while idle"),
         )
         .changed()
         {
-            self.set_output_preference("rustPathTracing", json!(preview));
-            self.dirty = true;
-            self.unsaved = true;
+            self.set_idle_refinement(preview);
         }
         let trace_required = self.final_kernel_required();
         let mut export = trace_required
@@ -2405,4 +2413,54 @@ fn imager_combo<'a>(
             }
         });
     choice
+}
+
+#[cfg(test)]
+mod idle_refinement_tests {
+    use super::*;
+
+    #[test]
+    fn idle_refinement_ignores_scene_values_and_preserves_user_choice_on_project_open() {
+        let mut app = crate::model_editor::tests::app();
+        assert!(!app.path_preview_enabled());
+        let dir = tempfile::tempdir().unwrap();
+        for enabled in [true, false] {
+            app.set_idle_refinement(enabled);
+            for stored in [json!(null), json!(true), json!(false)] {
+                let doc = Document::sphere();
+                let assets = SceneAssets::new(&doc);
+                app.install_opened_scene(
+                    dir.path().join("Scene.beaver"),
+                    doc,
+                    assets,
+                    json!({"rustPathTracing": stored}),
+                    true,
+                );
+                assert_eq!(app.path_preview_enabled(), enabled);
+                assert_eq!(app.settings["rustPathTracing"], enabled);
+                app.settings["rustPathTracing"] = json!(!enabled);
+                app.reset_refinement();
+                assert_eq!(app.path_preview_enabled(), enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn idle_refinement_preserves_user_changes_during_failed_import_and_rollback() {
+        let mut app = crate::model_editor::tests::app();
+        for enabled in [true, false] {
+            app.set_idle_refinement(!enabled);
+            let (release, blocked) = std::sync::mpsc::channel();
+            app.start_local_import(false, move || {
+                blocked.recv().unwrap();
+                Err("Painter import failed".into())
+            });
+            app.set_idle_refinement(enabled);
+            release.send(()).unwrap();
+            app.finish_local_import();
+            assert_eq!(app.path_preview_enabled(), enabled);
+            assert_eq!(app.settings["rustPathTracing"], enabled);
+            assert!(app.status.contains("Painter import failed"));
+        }
+    }
 }

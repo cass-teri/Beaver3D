@@ -963,8 +963,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         "rustPathTracing",
         Preview,
         Bool,
-        "true",
-        "Path-trace the viewport progressively when the view is idle."
+        "false",
+        "User-only viewport preference, off by default. Change it with the Refine viewport while idle checkbox in Beaver3D; scenes, presets and MCP cannot change it."
     ),
     entry!(
         "rustPreviewWidth",

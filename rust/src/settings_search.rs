@@ -555,7 +555,9 @@ impl BeaverApp {
         ui.label(label(entry.key))
             .on_hover_text(format!("{}\n{}", entry.key, entry.about));
         let stored = setting_value(&self.settings, entry.key);
-        let mut value = if entry.key == plugins::LIGHT_ANGLE {
+        let mut value = if entry.key == preferences::IDLE_REFINEMENT {
+            json!(self.preferences.idle_refinement())
+        } else if entry.key == plugins::LIGHT_ANGLE {
             json!(self.light_angle)
         } else if stored.is_null() {
             entry.default_value()
@@ -616,6 +618,10 @@ impl BeaverApp {
     }
 
     fn apply_search_setting(&mut self, key: &str, value: Value) {
+        if key == preferences::IDLE_REFINEMENT {
+            self.set_idle_refinement(value.as_bool().unwrap_or(false));
+            return;
+        }
         if key == "transparent" {
             self.settings["rustEnvironmentCameraVisible"] = json!(self.environment_background());
         }
@@ -892,6 +898,69 @@ fn edit_value(ui: &mut egui::Ui, id: &str, kind: Kind, value: &mut Value) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_refinement_search_control_reads_and_edits_only_the_user_preference() {
+        let mut app = crate::model_editor::tests::app();
+        // A legacy scene value must not determine the displayed checkbox.
+        app.settings[preferences::IDLE_REFINEMENT] = json!(true);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut BeaverApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.search_setting(
+                            ui,
+                            catalog::find(preferences::IDLE_REFINEMENT).unwrap(),
+                        );
+                    });
+                },
+            )
+        };
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        assert!(!app.path_preview_enabled());
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "Enabled" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for enabled in [true, false] {
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.path_preview_enabled(), enabled);
+            assert_eq!(app.settings[preferences::IDLE_REFINEMENT], enabled);
+            assert!(
+                !app.unsaved,
+                "a viewport preference must not dirty the project"
+            );
+        }
+    }
 
     #[test]
     fn a_search_result_edits_the_live_setting_and_escape_clears_search() {

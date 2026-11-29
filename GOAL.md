@@ -23,6 +23,10 @@
 
 ## Settings discovery
 
+- [x] Keep idle viewport refinement exclusively under user control.
+  - [x] Default off; persist separately from scene/render settings and ignore legacy preset/project values. Only its checkbox or settings-search control changes it; reject MCP edits and ignore it in preset/undo application.
+  - [x] Pass 67 relevant regressions (one OpenColorIO runtime test skipped), including Painter success/failure/cancellation/disconnect, import rollback, project loads, preset/undo protection, preference persistence and settings-search clicks. Build the Windows release and refresh the stable MCP bridge. The first normal build hit the running executable lock; the alternate and subsequent normal release builds both succeeded. Relaunch the rebuilt app to activate the fix.
+
 - [x] Preserve manually resized side-panel widths outside settings searches.
   - [x] Prevent ordinary controls from widening their container; allow horizontal scrolling and temporary expansion for filtered controls, then restore each side's previous width when its search is cleared.
   - [x] Verify narrow widths across redraws and opening sections, repeated resizing, independent simultaneous searches and restoration, without scene edits.

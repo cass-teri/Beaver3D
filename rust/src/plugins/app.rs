@@ -64,6 +64,7 @@ impl BeaverApp {
         call: impl FnOnce(&mut Plugins, &mut Host<'_>) -> R,
     ) -> R {
         let busy = self.import_in_progress();
+        self.preferences.apply_idle_refinement(&mut self.settings);
         let output_size = self.output_size();
         let running = self
             .output_job

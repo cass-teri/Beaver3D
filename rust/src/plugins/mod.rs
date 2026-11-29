@@ -272,6 +272,9 @@ impl<'a> Host<'a> {
         &mut self,
         values: &Map<String, Value>,
     ) -> Result<Vec<(String, Value)>, String> {
+        if values.contains_key(crate::preferences::IDLE_REFINEMENT) {
+            return Err("Idle viewport refinement is a user-only preference. Change the Refine viewport while idle checkbox in Beaver3D.".into());
+        }
         if let Some(key) = values
             .keys()
             .find(|key| MANAGED_SETTINGS.contains(&key.as_str()))
@@ -311,6 +314,9 @@ impl<'a> Host<'a> {
         let studio = self.studio_mut()?;
         let mut previous = Vec::with_capacity(values.len());
         for (key, value) in values {
+            if key == crate::preferences::IDLE_REFINEMENT {
+                continue;
+            }
             if key == LIGHT_ANGLE {
                 previous.push((key.clone(), json!(*studio.light_angle)));
                 let pi = std::f32::consts::PI;

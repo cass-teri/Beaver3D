@@ -145,6 +145,7 @@ impl BeaverApp {
                 let preset = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                 let (settings, preserves) = preset_settings(&self.settings, preset)?;
                 self.settings = settings;
+                self.preferences.apply_idle_refinement(&mut self.settings);
                 if !preserves {
                     self.light_angle = self.number("rustLightAngle", 0.8);
                     self.restore_saved_camera();
@@ -397,6 +398,7 @@ impl BeaverApp {
                 match result {
                     Ok((settings, preserves_scene)) => {
                         self.settings = settings;
+                        self.preferences.apply_idle_refinement(&mut self.settings);
                         if !preserves_scene {
                             self.light_angle = self.number("rustLightAngle", 0.8);
                             self.restore_saved_camera();
