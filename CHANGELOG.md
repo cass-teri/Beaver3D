@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop side panels from widening on every repaint, which undid narrowing resizes. The settings search row's clear button no longer overflows its dock.
+
 - Keep side panels at the user's resized width during normal use, with horizontal scrolling for wide controls. Allow expansion while filtering settings and restore each panel's previous width when its search is cleared.
 
 - Prioritize raster viewport navigation speed: cap the longest axis at 400 pixels (256 during progressive import), resolve visibility before shading, prepare material values once per frame, and use basic diffuse/highlight lighting with six cached environment samples. Retain all geometry, base/emission textures, cutouts, image cards and editable lights; skip normal/roughness/metallic maps, environment reflections, contact occlusion and artistic finish effects. Clip near-plane intersections for close camera positioning. Idle path tracing and final renders keep their existing quality.

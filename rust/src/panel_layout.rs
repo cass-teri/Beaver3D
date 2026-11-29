@@ -546,6 +546,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dragged_docks_keep_their_width_in_the_app_style() {
+        use egui::containers::panel::PanelState;
+        let mut app = crate::model_editor::tests::app();
+        let ctx = egui::Context::default();
+        crate::panel_icons::install(&ctx);
+        BeaverApp::apply_style(&ctx);
+        let ids = [egui::Id::new("studio-left"), egui::Id::new("studio-right")];
+        let widths = || ids.map(|id| PanelState::load(&ctx, id).unwrap().rect.width());
+        let frame = |app: &mut BeaverApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.panel_docks(ctx),
+            );
+        };
+        let pointer = |x: f32| egui::pos2(x, 450.);
+        let button = |x: f32, pressed: bool| egui::Event::PointerButton {
+            pos: pointer(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let drag = |app: &mut BeaverApp, from: f32, to: f32| {
+            frame(app, vec![egui::Event::PointerMoved(pointer(from))]);
+            frame(app, vec![button(from, true)]);
+            for step in 1..=8 {
+                let x = from + (to - from) * step as f32 / 8.;
+                frame(app, vec![egui::Event::PointerMoved(pointer(x))]);
+            }
+            frame(app, vec![button(to, false)]);
+        };
+        // Each frame sizes a dock from what it drew last frame, so a row that
+        // overflows by a few points widens the dock again on every repaint.
+        for _ in 0..30 {
+            frame(&mut app, vec![]);
+        }
+        assert_eq!(widths(), [242., 300.]);
+        drag(&mut app, 242., 210.);
+        drag(&mut app, 1140., 1210.);
+        for _ in 0..30 {
+            frame(&mut app, vec![egui::Event::PointerMoved(pointer(700.))]);
+        }
+        assert_eq!(widths(), [210., 230.]);
+    }
+
+    #[test]
     fn narrow_docks_stay_resized_and_search_expansion_is_temporary() {
         use egui::containers::panel::PanelState;
         let mut app = crate::model_editor::tests::app();
@@ -553,6 +605,7 @@ mod tests {
         app.panel_layout.right = vec![Panel::Output];
         let ctx = egui::Context::default();
         crate::panel_icons::install(&ctx);
+        BeaverApp::apply_style(&ctx);
         let ids = [egui::Id::new("studio-left"), egui::Id::new("studio-right")];
         // A resize stores these widths in egui's panel state. Wide controls must
         // not overwrite them on subsequent redraws or when opening a section.

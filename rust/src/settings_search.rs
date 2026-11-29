@@ -55,8 +55,12 @@ impl Query {
 pub(crate) fn search_box(ui: &mut egui::Ui, id: impl std::hash::Hash, query: &mut String) -> bool {
     let mut changed = false;
     ui.push_id(("settings-search", id), |ui| {
-        ui.horizontal(|ui| {
-            let clear_width = 28. + ui.spacing().item_spacing.x;
+        // Place the clear button first so the field takes exactly the width it
+        // leaves. Estimating the button's width overflows with wider button
+        // padding, and an overflowing row widens its dock on every frame.
+        let height = ui.spacing().interact_size.y;
+        let row = egui::vec2(ui.available_width(), height);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let search_id = ui.make_persistent_id("query");
             // egui releases focus for Escape before widgets run this frame.
             if ui.memory(|memory| memory.has_focus(search_id) || memory.had_focus_last_frame(search_id))
@@ -64,17 +68,16 @@ pub(crate) fn search_box(ui: &mut egui::Ui, id: impl std::hash::Hash, query: &mu
                 query.clear();
                 changed = true;
             }
-            let response = ui.add_sized(
-                [(ui.available_width() - clear_width).max(40.), ui.spacing().interact_size.y],
-                egui::TextEdit::singleline(query).id(search_id).hint_text("Search settings…"),
-            ).on_hover_text("Filter by name, type, description or keywords. Use spaces to combine terms; Escape clears.");
-            changed |= response.changed();
-            if ui.add_enabled_ui(!query.is_empty(), |ui|
-                ui.add_sized([28., ui.spacing().interact_size.y], egui::Button::new("×"))
-            ).inner.on_hover_text("Clear settings search").clicked() {
+            if ui.add_enabled(!query.is_empty(), egui::Button::new("×").min_size(egui::vec2(28., height)))
+                .on_hover_text("Clear settings search").clicked() {
                 query.clear();
                 changed = true;
             }
+            let response = ui.add_sized(
+                [ui.available_width(), height],
+                egui::TextEdit::singleline(query).id(search_id).hint_text("Search settings…"),
+            ).on_hover_text("Filter by name, type, description or keywords. Use spaces to combine terms; Escape clears.");
+            changed |= response.changed();
         });
     });
     changed

@@ -133,10 +133,10 @@ struct BeaverApp {
     preview_error_reported: bool,
 }
 impl BeaverApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
-        panel_icons::install(&cc.egui_ctx);
-        let mut style = (*cc.egui_ctx.style()).clone();
+    /// Layout tests apply this too: its spacing changes widget sizes.
+    pub(crate) fn apply_style(ctx: &egui::Context) {
+        ctx.set_theme(egui::Theme::Dark);
+        let mut style = (*ctx.style()).clone();
         style.visuals = egui::Visuals::dark();
         style.visuals.panel_fill = Color32::from_rgb(29, 31, 35);
         style.visuals.window_fill = Color32::from_rgb(34, 36, 40);
@@ -147,7 +147,12 @@ impl BeaverApp {
         style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(59, 62, 69);
         style.spacing.item_spacing = egui::vec2(8., 8.);
         style.spacing.button_padding = egui::vec2(12., 6.);
-        cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
+        ctx.set_style_of(egui::Theme::Dark, style);
+    }
+
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        panel_icons::install(&cc.egui_ctx);
+        Self::apply_style(&cc.egui_ctx);
         let doc = Document::sphere();
         let assets = SceneAssets::new(&doc);
         let preferences = preferences::Preferences::load();
