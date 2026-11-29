@@ -25,6 +25,14 @@ pub(crate) struct Material {
     maps: MaterialMaps,
 }
 
+/// Authoring provenance is separate from the evaluated OpenPBR transfer.
+pub(crate) fn contexts(materials: &[Material]) -> Vec<Value> {
+    materials
+        .iter()
+        .filter_map(|material| material.value.get("beaverPainterContext").cloned())
+        .collect()
+}
+
 pub(crate) fn collect(
     doc: &Document,
     assets: &SceneAssets,
@@ -485,6 +493,35 @@ mod tests {
                 .zip(expected)
                 .all(|(a, b)| (*a - b).abs() < 1e-6),
             "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn painter_authoring_context_survives_material_collection() {
+        let mut doc = scene();
+        doc.materials[0]["beaverPainterContext"] = json!({
+            "version": 1,
+            "projectId": "hero",
+            "textureSets": [{"originalName": "Body", "stacks": [{"layers": [{"name": "Dirt"}]}]}]
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Hero.beaver");
+        doc.save(&project, &json!({})).unwrap();
+        let (restored, _) = Document::load(&project).unwrap();
+        assert_eq!(
+            restored.materials[0]["beaverPainterContext"],
+            doc.materials[0]["beaverPainterContext"]
+        );
+        let meshes = meshes(&doc);
+        let materials = collect(
+            &doc,
+            &SceneAssets::new(&doc),
+            &meshes,
+            &texture_set_names(&doc, &meshes),
+        );
+        assert_eq!(
+            contexts(&materials),
+            vec![doc.materials[0]["beaverPainterContext"].clone()]
         );
     }
 

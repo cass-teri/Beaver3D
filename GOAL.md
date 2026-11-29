@@ -100,6 +100,14 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
 
 ## ZBrush and Painter round trips
 
+- [ ] Preserve Painter authoring data through a companion Python plugin.
+  - [x] Add Send/Append to Beaver3D, authenticated localhost operations dispatched on Painter's UI thread, and a source installer with PySide2/PySide6 support.
+  - [x] Retain project UUID, layer/mask/effect inventory, resource references, procedural parameters and shader settings through USD packaging and reevaluation; expose provenance through MCP.
+  - [x] Return linked meshes without replacing Painter layers or shader assignments; check project identity and Texture Sets before reloading, and retain unsaved Painter edits. Native painted data stays in the linked project; fresh-project reconstruction is not implemented.
+  - [x] Pass 30 Python Painter checks, 23 Rust send checks and 31 MCP checks (two environment-dependent Rust checks ignored); build the normal Windows release and refresh the stable MCP bridge. Ship a staged plugin ZIP and installation instructions.
+  - [x] Repair the incomplete Painter installation (`beaver3d.py` without `beaver3d_support`) using the complete staged package. Verify the installed copy imports in isolation and pass all eight link/plugin regressions; publish the entry point after its helpers and document complete ZIP extraction.
+  - [ ] Validate the installed plugin against a live editable Painter project and an end-to-end mesh return. Painter's scripting port previously accepted connections but the read-only inventory probe timed out; its project was left untouched. The missing helper folder is now installed and the installed plugin imports successfully; restart Painter and enable the plugin before live validation.
+
 - [ ] Send edited scenes back to ZBrush and Substance 3D Painter.
   - [x] ZBrush: write GoZ files the reader accepts, restoring quads, UVs, PolyPaint and PolyGroups; rewrite only vertex positions of unchanged SubTools; list them in `GoZ_ObjectList.txt`, run `GoZBrushFromApp`, and link new SubTools to their models.
   - [x] Painter: tag imported surfaces with their Texture Set and `.spp` (kept through USD reevaluation); export the chosen models as an OBJ; reload the linked project's mesh with strokes preserved, refusing to drop Texture Sets, or create a new project; never save Painter projects.

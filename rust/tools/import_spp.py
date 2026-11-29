@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 import traceback
+import painter_link
 
 
 def progress(directory, message):
@@ -131,6 +132,10 @@ def start_painter(directory, executable, action='Import scene'):
 
 
 def export_project(source, directory, executable):
+    if painter_link.available() is not None:
+        progress(directory, 'Exporting through the Beaver3D Painter plugin…')
+        painter_link.request('export', {'source': str(source), 'directory': str(directory)})
+        return
     start_painter(directory, executable)
     select_project(source, directory)
     progress(directory, 'Waiting for Painter to finish loading the project…')

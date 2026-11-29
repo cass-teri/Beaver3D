@@ -49,6 +49,11 @@ def linked_material(material,value):
     if texture_set:value['name']=str(texture_set);value['beaverPainterTextureSet']=str(texture_set)
     source=prim.GetCustomDataByKey('beaver:painterSource')
     if source:value['beaverPainterSource']=str(source)
+    context=prim.GetCustomDataByKey('beaver:painterContext')
+    if context:
+        context=json.loads(str(context))
+        if context.get('version')!=1:raise ValueError('Unsupported Painter authoring context version')
+        value['beaverPainterContext']=context
     return value
 
 class Importer:

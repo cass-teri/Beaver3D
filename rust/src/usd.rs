@@ -338,6 +338,7 @@ fn export_spp(
             include_str!("../tools/painter_export.py"),
         ),
         ("painter_usd.py", include_str!("../tools/painter_usd.py")),
+        ("painter_link.py", include_str!("../tools/painter_link.py")),
     ] {
         fs::write(dir.join(name), code).map_err(|e| e.to_string())?;
     }

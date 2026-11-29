@@ -53,6 +53,26 @@ class PainterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'No Painter Texture Set'):
                 convert(directory, directory / 'bad.usdc')
 
+    def test_authoring_context_survives_packaging_and_reevaluation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            self.fixture(directory)
+            context = {'version': 1, 'projectId': 'hero', 'nativeDataRequired': True,
+                       'shaders': {'original': {'ior': 1.6}},
+                       'textureSets': [{'name': 'Renamed body', 'originalName': 'Painted body',
+                                        'stacks': [{'layers': [{'name': 'Dirt mask', 'seed': 42}]}]}]}
+            (directory / 'PainterContext.json').write_text(json.dumps(context))
+            output = directory / 'scene.usdc'
+            convert(directory, output, directory / 'Hero.spp')
+            snapshot = directory / 'snapshot'
+            Importer(output, snapshot, {}).run()
+            reloaded = directory / 'reloaded'
+            Importer(snapshot / 'Source.usdz', reloaded, {}).run()
+            for folder in (snapshot, reloaded):
+                header = json.loads((folder / 'Import.json').read_text())
+                material = next(m for m in header['materials'] if 'beaverPainterContext' in m)
+                self.assertEqual(material['beaverPainterContext'], context)
+
     def test_missing_uv_fails_clearly(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp)

@@ -54,6 +54,10 @@ def convert(directory, output, source=None):
     can send an edited mesh back to the same project."""
     progress(directory, 'Reading exported Painter mesh…')
     manifest = json.loads((directory / 'Painter.json').read_text())
+    context_path = directory / 'PainterContext.json'
+    context = json.loads(context_path.read_text(encoding='utf-8')) if context_path.is_file() else None
+    if context is not None and context.get('version') != 1:
+        raise ValueError('Unsupported Painter authoring context version')
     points, uvs, normals, groups = read_obj(directory / 'Painter.obj')
     stage = Usd.Stage.CreateNew(str(output))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
@@ -86,6 +90,14 @@ def convert(directory, output, source=None):
         material.GetPrim().SetCustomDataByKey('beaver:painterTextureSet', name)
         if source:
             material.GetPrim().SetCustomDataByKey('beaver:painterSource', str(source))
+        if context is not None:
+            # Keep this set's authoring inventory inside the packaged USD and
+            # material JSON, so saves and USD reevaluation retain the link.
+            selected = [s for s in context['textureSets'] if s['originalName'] == name]
+            if len(selected) != 1:
+                raise ValueError('Ambiguous or missing Painter authoring context for ' + name)
+            per_set = dict(context, textureSets=selected)
+            material.GetPrim().SetCustomDataByKey('beaver:painterContext', json.dumps(per_set))
         shader = UsdShade.Shader.Define(stage, base + '/Material/Surface')
         shader.CreateIdAttr('UsdPreviewSurface')
         material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')
@@ -106,3 +118,14 @@ def convert(directory, output, source=None):
             shader.CreateInput(key, Sdf.ValueTypeNames.Float3 if vector else Sdf.ValueTypeNames.Float).ConnectToSource(texture.ConnectableAPI(), 'rgb' if vector else 'r')
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
     stage.GetRootLayer().Save()
+
+
+if __name__ == '__main__':
+    import argparse
+    import pathlib
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--directory', type=pathlib.Path, required=True)
+    parser.add_argument('--output', type=pathlib.Path, required=True)
+    parser.add_argument('--source', required=True)
+    args = parser.parse_args()
+    convert(args.directory, args.output, args.source)

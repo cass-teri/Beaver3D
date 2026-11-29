@@ -12,6 +12,7 @@ import time
 import traceback
 
 import import_spp
+import painter_link
 
 
 def wait_until_ready(directory, seconds=300):
@@ -127,6 +128,18 @@ def send(args):
     directory = pathlib.Path(args.directory)
     mesh = pathlib.Path(args.mesh).resolve()
     names = json.loads(pathlib.Path(args.names).read_text(encoding='utf-8'))
+    context_path = getattr(args, 'context', None)
+    contexts = json.loads(pathlib.Path(context_path).read_text(encoding='utf-8')) if context_path else []
+    project_ids = {c['projectId'] for c in contexts if c.get('projectId')}
+    if len(project_ids) > 1:
+        raise RuntimeError('The models belong to different Painter project identities.')
+    if args.project and painter_link.available() is not None:
+        import_spp.progress(directory, 'Returning the mesh through the Painter plugin; preserving its editable stack…')
+        response = painter_link.request('reload_mesh', {
+            'source': str(pathlib.Path(args.project).resolve()), 'mesh': str(mesh),
+            'names': names, 'unwrap': args.unwrap,
+            'projectId': next(iter(project_ids), None)})
+        return response['message']
     import_spp.start_painter(directory, args.painter, 'Send to Painter')
     materials = getattr(args, 'materials', None)
     if materials and not args.project:
@@ -168,6 +181,7 @@ def main():
     parser.add_argument('--mesh', required=True)
     parser.add_argument('--names', required=True, help='JSON list of the mesh material names')
     parser.add_argument('--materials', help='Prepared OpenPBR materials and texture paths')
+    parser.add_argument('--context', help='Painter authoring contexts retained by Beaver3D')
     parser.add_argument('--painter', required=True)
     parser.add_argument('--directory', required=True, help='Folder for progress and reply files')
     parser.add_argument('--project', help='Saved .spp whose mesh is replaced')

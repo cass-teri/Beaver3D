@@ -1129,6 +1129,9 @@ starts.
 
 ### Writing a plugin
 
+For the companion Substance 3D Painter Python plugin, see
+[installation and round-trip behavior](../docs/PAINTER_PLUGIN.md).
+
 Plugins are Rust types compiled into the app; Rust has no stable ABI for loading
 libraries at run time. Implement `plugins::Plugin` in a module under
 `rust/src/plugins/`, give it a `Manifest` with a permanent `id`, and add it to

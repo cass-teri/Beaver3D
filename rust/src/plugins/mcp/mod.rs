@@ -1178,6 +1178,11 @@ fn get_material(args: &Value, host: &Host<'_>) -> Result<Value, String> {
         "lightGroup": crate::pathtrace::light_group(material),
         "lightMask": crate::pathtrace::light_mask(material),
         "inputs": inputs,
+        "painter": {
+            "source": material["beaverPainterSource"],
+            "textureSet": material["beaverPainterTextureSet"],
+            "context": material["beaverPainterContext"],
+        },
     });
     Ok(tools::text(catalog::tidy(&out).to_string()))
 }

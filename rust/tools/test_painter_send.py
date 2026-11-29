@@ -203,12 +203,31 @@ class SendTests(unittest.TestCase):
             project = directory / 'Hero.spp'
             project.touch()
             painter = FakePainter(project, [FakeTextureSet('body', 'body')])
-            with patch.object(painter_send, 'transfer_materials') as transfer:
+            with patch.object(painter_send, 'transfer_materials') as transfer, \
+                 patch.object(painter_send.painter_link, 'available', return_value=None):
                 message, _ = self.run_send(painter, directory, project=str(project),
                                            names=['body'], materials='must-not-be-read.json')
             transfer.assert_not_called()
             self.assertIn('Preserved Painter layers', message)
 
+    def test_linked_return_uses_plugin_without_remote_scripting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            with patch.object(painter_send.painter_link, 'available', return_value={'version': 1}), \
+                 patch.object(painter_send.painter_link, 'request', return_value={'message': 'kept native stack'}) as call, \
+                 patch.object(import_spp, 'start_painter') as start:
+                mesh = directory / 'mesh.obj'
+                mesh.touch()
+                names = directory / 'names.json'
+                names.write_text('["body"]')
+                context = directory / 'context.json'
+                context.write_text('[{"version":1,"projectId":"hero"}]')
+                args = argparse.Namespace(directory=str(directory), mesh=str(mesh), names=str(names),
+                                          project='/old/Hero.spp', context=str(context), unwrap=False)
+                self.assertEqual(painter_send.send(args), 'kept native stack')
+                self.assertEqual(call.call_args.args[0], 'reload_mesh')
+                self.assertEqual(call.call_args.args[1]['projectId'], 'hero')
+                start.assert_not_called()
 
 
 if __name__ == '__main__':

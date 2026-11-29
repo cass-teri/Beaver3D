@@ -324,10 +324,21 @@ pub(crate) fn run(
     } else {
         None
     };
+    let context = folder.join("PainterContext.json");
+    fs::write(
+        &context,
+        serde_json::to_vec(&super::painter_materials::contexts(&request.materials))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = temp.path();
     for (name, code) in [
         ("import_spp.py", include_str!("../../tools/import_spp.py")),
+        (
+            "painter_link.py",
+            include_str!("../../tools/painter_link.py"),
+        ),
         (
             "painter_send.py",
             include_str!("../../tools/painter_send.py"),
@@ -363,6 +374,8 @@ pub(crate) fn run(
         .arg(&mesh)
         .arg("--names")
         .arg(dir.join("names.json"))
+        .arg("--context")
+        .arg(context)
         .arg("--painter")
         .arg(crate::usd::painter()?)
         .arg("--directory")

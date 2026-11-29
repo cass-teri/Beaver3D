@@ -60,6 +60,13 @@ after model placement/append edits or with FBX timeline animation, matching the 
 
 ## Change and file behavior
 
+The [Painter Python plugin](PAINTER_PLUGIN.md) uses this same authenticated
+endpoint for Send/Append to Beaver3D. `get_material` includes `painter.source`,
+`painter.textureSet` and `painter.context` when authoring provenance exists.
+Linked `send_to_app` Painter returns transfer geometry while preserving the
+current Painter stack and shader settings. New projects use the evaluated
+OpenPBR transfer; they do not reconstruct original Painter authoring data.
+
 The local **Allow changes** switch gates mutations and file writes. Reading state,
 rendering previews and cancelling renders remain available. Application commands
 refuse scene edits during imports/renders; inspection and cancellation stay usable.

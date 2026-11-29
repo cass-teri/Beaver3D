@@ -208,6 +208,9 @@ pub(crate) fn plan(doc: &Document, target: Target, ids: &[u64], new_project: boo
             };
         }
         Target::Painter => {
+            let has_plugin_identity = slots
+                .iter()
+                .any(|&slot| doc.materials[slot]["beaverPainterContext"]["projectId"].is_string());
             let projects = painter::projects(doc, slots);
             if new_project || projects.is_empty() {
                 plan.painter = Some(painter::Destination::New);
@@ -223,7 +226,7 @@ pub(crate) fn plan(doc: &Document, target: Target, ids: &[u64], new_project: boo
                 plan.summary = format!(
                     "Updates the mesh of {name} in Painter, preserving its editable layers, masks, generators and shader settings."
                 );
-                if !project.is_file() {
+                if !project.is_file() && !has_plugin_identity {
                     plan.problem = Some(format!(
                         "{} was not found. Send as a new Painter project instead.",
                         project.display()
