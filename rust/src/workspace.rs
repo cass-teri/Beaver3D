@@ -78,6 +78,7 @@ impl BeaverApp {
                                 egui::Button::new(RichText::new("Render").color(Color32::BLACK))
                                     .fill(controls::OUTPUT),
                             )
+                            .on_hover_text("F12")
                             .clicked()
                         {
                             self.begin_render(ctx);

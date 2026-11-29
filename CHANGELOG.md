@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Press F12 to render the scene with the current Output settings, as the **Render** button does. It does nothing while a render is running or a scene is importing.
+
 - Stop side panels from widening on every repaint, which undid narrowing resizes. The settings search row's clear button no longer overflows its dock.
 
 - Keep side panels at the user's resized width during normal use, with horizontal scrolling for wide controls. Allow expansion while filtering settings and restore each panel's previous width when its search is cleared.

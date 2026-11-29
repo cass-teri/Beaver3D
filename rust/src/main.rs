@@ -920,6 +920,12 @@ impl eframe::App for BeaverApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             self.save();
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12))
+            && self.output_job.is_none()
+            && !self.import_in_progress()
+        {
+            self.begin_render(ctx);
+        }
         self.file_drop_position = texture_editor::file_drop_position(ctx, frame);
         self.workspace_chrome(ctx);
         let (dropped, append_drop) =
