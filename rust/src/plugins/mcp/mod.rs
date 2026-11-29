@@ -390,9 +390,12 @@ impl McpServer {
             .count();
         let render = host.render_view().map(|view| {
             let state = match (&view.running, view.image) {
-                (Some((samples, backend)), _) => {
-                    json!({"state": "rendering", "samples": samples, "backend": backend})
-                }
+                (Some((samples, backend)), _) => json!({
+                    "state": "rendering",
+                    "samples": samples,
+                    "backend": backend,
+                    "gpuShaders": crate::gpu::shader_status().map(|s| s.summary),
+                }),
                 (None, Some(image)) => {
                     json!({"state": "finished", "size": image.size, "status": view.status})
                 }

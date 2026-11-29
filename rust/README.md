@@ -103,13 +103,26 @@ disabled to keep DXC optimization enabled; API validation remains available.
 The runtime is pinned and downloaded only by the setup command below, with an
 explicit SHA-256 check. The build itself works offline after setup.
 
+DXC takes minutes to optimize the full reference path tracer (449 s, plus 109 s
+in the NVIDIA driver, on an RTX 3080 Ti system). Beaver3D therefore builds the
+GPU pipelines in the background at launch and caches the signed DXIL in
+`%LOCALAPPDATA%\Beaver3D\ShaderCache`. It writes the same HLSL wgpu would for
+the trace bind group (a native test compares the two), compiles it with the
+bundled DXC and wgpu's arguments, and passes the result to the driver through
+wgpu's DXIL passthrough. Later launches build the path-tracer pipeline in about
+0.05 s. Entries are keyed by HLSL, shader model, compiler arguments and the DXC
+DLLs, so shader, naga or DXC updates rebuild them. Damaged or rejected entries
+fall back to wgpu's own compilation. While a pipeline builds, the status bar and
+render pane show its progress, and MCP reports it as `gpuShaders`. Deleting the
+folder is safe.
+
 For the Windows x64 preview installer, run `./rust/build-windows.ps1` from the repository root with Inno Setup 7 installed. It bundles DXC and a relocatable Python/OpenUSD/OpenColorIO runtime, presets, Microsoft C++ runtime DLLs, and dependency notices. The installer and checksum are written to `dist/`; see [the release guide](../docs/RELEASING.md).
 
 The material-model, texture-decoding, USD importer, and static GPU checks pass.
 Native pipeline compilation is checked without dispatching work. Vulkan remains
 unverified: its compile-only check was stopped after reaching roughly 20 GB of
 host memory, prompting the Windows switch to DX12/DXC. First compilation of the
-full reference shader can take several minutes. Visual parity remains pending
+full reference shader takes several minutes; later launches use the DXIL cache. Visual parity remains pending
 the user's test; no further playground render or automatic app launch was run.
 
 ## Run

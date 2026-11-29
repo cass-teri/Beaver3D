@@ -10,9 +10,8 @@ fn device(limits: wgpu::Limits) -> GpuContext {
     let info = adapter.get_info();
     println!("GPU regression adapter: {:?} / {}", info.backend, info.name);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("Beaver GPU regression"),
         required_limits: limits,
-        ..Default::default()
+        ..device_descriptor(&adapter, "Beaver GPU regression")
     }))
     .unwrap();
     GpuContext::new(device, queue, info)
@@ -32,25 +31,105 @@ fn native_openpbr_pipelines_compile_without_rendering() {
         .photon_pipeline(&layout)
         .expect("OpenPBR photon pipeline");
     context
-        .film_pipeline(
-            RESOLVE_SHADER,
-            "resolve_film",
-            &layout,
-            &context.resolve_pipeline,
-        )
+        .resolve_pipeline(&layout)
         .expect("GPU film resolve pipeline");
     context
-        .film_pipeline(
-            ADAPTIVE_SHADER,
-            "converge_groups",
-            &layout,
-            &context.adaptive_pipeline,
-        )
+        .adaptive_pipeline(&layout)
         .expect("GPU adaptive convergence pipeline");
     println!(
         "OpenPBR and film pipelines compiled in {:.2}s; no dispatches",
         start.elapsed().as_secs_f64()
     );
+}
+/// Cached DXIL is only interchangeable with wgpu's own compilation when it comes
+/// from identical HLSL, including every register binding. wgpu logs the HLSL it
+/// writes; compare that with the cache's for the two small film shaders, which
+/// share the trace bind group.
+#[test]
+#[cfg(target_os = "windows")]
+#[ignore = "Requires a native DX12 GPU"]
+fn native_cached_dxil_uses_the_hlsl_wgpu_generates() {
+    struct Capture(Mutex<Vec<String>>);
+    impl log::Log for Capture {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.level() <= log::Level::Info
+        }
+        fn log(&self, record: &log::Record) {
+            let message = record.args().to_string();
+            if message.starts_with("Naga generated shader") {
+                self.0.lock().unwrap().push(message);
+            }
+        }
+        fn flush(&self) {}
+    }
+    static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+    log::set_logger(&CAPTURE).expect("No other logger in the test process");
+    log::set_max_level(log::LevelFilter::Info);
+    let context = device(wgpu::Limits::default());
+    let shader_model =
+        shader_cache::shader_model(&context.device).expect("DX12 device with DXIL support");
+    let layout = context
+        .device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &TRACE_BINDINGS,
+        });
+    for shader in [&RESOLVE, &ADAPTIVE] {
+        context
+            .check(|| {
+                let module = context
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(shader.label),
+                        source: wgpu::ShaderSource::Wgsl(shader.source.into()),
+                    });
+                let pipeline_layout =
+                    context
+                        .device
+                        .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: None,
+                            bind_group_layouts: &[&layout],
+                            push_constant_ranges: &[],
+                        });
+                context
+                    .device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: None,
+                        layout: Some(&pipeline_layout),
+                        module: &module,
+                        entry_point: Some(shader.entry),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+            })
+            .unwrap();
+        let (expected, entry, _) = shader_cache::hlsl(shader, shader_model).unwrap();
+        let prefix = format!("Naga generated shader for {entry:?}");
+        let logged = CAPTURE
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message.starts_with(&prefix))
+            .cloned()
+            .expect("wgpu logged its generated HLSL");
+        assert_eq!(
+            logged.split_once('\n').unwrap().1,
+            expected,
+            "{}",
+            shader.label
+        );
+        assert!(
+            shader_cache::load(
+                &context.device,
+                shader,
+                &ShaderBuild::start(shader.label, ShaderPhase::Loading),
+            )
+            .unwrap()
+            .is_some()
+        );
+    }
 }
 fn request(document: Document) -> Request {
     let assets = SceneAssets::new(&document);
@@ -207,10 +286,9 @@ fn native_device_selection_reuses_the_display_context() {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("A desktop compute adapter is required");
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: device_limits(&adapter),
-        ..Default::default()
-    }))
+    let (device, queue) = pollster::block_on(
+        adapter.request_device(&device_descriptor(&adapter, "Beaver GPU regression")),
+    )
     .unwrap();
 
     let devices = RenderDevice::available(&adapter, &device, &queue, &adapters);
@@ -1244,7 +1322,7 @@ fn native_large_usd_scene() {
     );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: limits,
-        ..Default::default()
+        ..device_descriptor(&adapter, "Beaver GPU regression")
     }))
     .unwrap();
     let context = GpuContext::new(device, queue, adapter.get_info());

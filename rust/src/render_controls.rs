@@ -1121,16 +1121,7 @@ impl BeaverApp {
             {
                 None
             } else {
-                let devices: Vec<_> = if backend == "all-gpus" {
-                    // An ambiguous display adapter is already represented in the enumerated list.
-                    self.render_devices
-                        .iter()
-                        .filter(|device| device.id != "auto")
-                        .cloned()
-                        .collect()
-                } else {
-                    self.render_device(backend).cloned().into_iter().collect()
-                };
+                let devices = self.backend_devices(backend);
                 (!devices.is_empty()).then_some(crate::render_job::RenderGpu::Devices(devices))
             },
             document,
@@ -1169,6 +1160,36 @@ impl BeaverApp {
                 .find(|device| device.id == backend)
                 .or_else(|| self.render_devices.first()),
         }
+    }
+
+    fn backend_devices(&self, backend: &str) -> Vec<std::sync::Arc<crate::gpu::RenderDevice>> {
+        if backend == "all-gpus" {
+            // An ambiguous display adapter is already represented in the enumerated list.
+            self.render_devices
+                .iter()
+                .filter(|device| device.id != "auto")
+                .cloned()
+                .collect()
+        } else {
+            self.render_device(backend).cloned().into_iter().collect()
+        }
+    }
+
+    /// Compile the GPU pipelines for the preview and final-render devices in the
+    /// background at launch, instead of inside the first render job.
+    pub(crate) fn warm_render_pipelines(&self) {
+        let mut devices: Vec<std::sync::Arc<crate::gpu::RenderDevice>> = Vec::new();
+        for target in [Target::Preview, Target::Final] {
+            for device in self.backend_devices(self.target_backend(target)) {
+                if !devices
+                    .iter()
+                    .any(|warmed| std::sync::Arc::ptr_eq(warmed, &device))
+                {
+                    devices.push(device);
+                }
+            }
+        }
+        crate::gpu::RenderDevice::warm_pipelines(devices, self.settings["caustics"] == true);
     }
 
     pub(crate) fn trace_bounces(&self) -> u32 {
@@ -1505,7 +1526,15 @@ impl BeaverApp {
             painter.text(
                 pane.center(),
                 egui::Align2::CENTER_CENTER,
-                "Waiting for first render update…",
+                crate::gpu::shader_status().map_or_else(
+                    || "Waiting for first render update…".to_owned(),
+                    |shaders| {
+                        format!(
+                            "{}\nThe render starts when they are ready.",
+                            shaders.summary
+                        )
+                    },
+                ),
                 egui::FontId::proportional(12.),
                 Color32::GRAY,
             );

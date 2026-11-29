@@ -190,7 +190,7 @@ impl BeaverApp {
                     "remainingSeconds": progress.remaining.map(|t| t.as_secs_f64()),
                 })
             });
-            out["status"] = json!({"message":self.status,"importing":self.import_in_progress(),"importProgress":import_progress,"rendering":rendering,"unsaved":self.unsaved,"projectPath":self.project_path,"warnings":self.assets.warnings,"deepAvailable":self.deep_render_available(),"layeredAvailable":self.layered_render_available()});
+            out["status"] = json!({"message":self.status,"importing":self.import_in_progress(),"importProgress":import_progress,"rendering":rendering,"gpuShaders":crate::gpu::shader_status().map(|s| s.summary),"unsaved":self.unsaved,"projectPath":self.project_path,"warnings":self.assets.warnings,"deepAvailable":self.deep_render_available(),"layeredAvailable":self.layered_render_available()});
             out["devices"] = json!(
                 self.render_devices
                     .iter()

@@ -412,6 +412,8 @@ dependencies = [
  "exr",
  "half",
  "image",
+ "libloading",
+ "log",
  "miniz_oxide 0.8.9",
  "naga",
  "objc2 0.6.5",
@@ -425,6 +427,7 @@ dependencies = [
  "tempfile",
  "ufbx",
  "wgpu",
+ "windows 0.58.0",
  "windows-sys 0.61.2",
 ]
 

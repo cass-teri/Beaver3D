@@ -23,11 +23,137 @@ use std::{
 use wgpu::util::DeviceExt;
 
 mod paging;
+#[cfg(target_os = "windows")]
+mod shader_cache;
 mod textures;
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/trace.wgsl"));
 const PHOTON_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/photons.wgsl"));
 const RESOLVE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/resolve.wgsl"));
 const ADAPTIVE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/adaptive.wgsl"));
+
+/// A compute shader built against the shared trace bind group.
+struct Shader {
+    label: &'static str,
+    source: &'static str,
+    entry: &'static str,
+}
+const TRACE: Shader = Shader {
+    label: "Beaver path tracer",
+    source: SHADER,
+    entry: "main",
+};
+const PHOTONS: Shader = Shader {
+    label: "Beaver photon tracer",
+    source: PHOTON_SHADER,
+    entry: "trace_photons",
+};
+const RESOLVE: Shader = Shader {
+    label: "resolve_film",
+    source: RESOLVE_SHADER,
+    entry: "resolve_film",
+};
+const ADAPTIVE: Shader = Shader {
+    label: "converge_groups",
+    source: ADAPTIVE_SHADER,
+    entry: "converge_groups",
+};
+#[derive(Clone, Copy)]
+enum ShaderPhase {
+    /// Creating the pipeline from cached DXIL; the driver finishes in seconds.
+    Loading,
+    /// Running the shader compiler; `cached` output is reused by later launches.
+    Compiling { cached: bool },
+}
+struct ShaderBuildState {
+    id: u64,
+    label: &'static str,
+    started: Instant,
+    phase: ShaderPhase,
+}
+/// Pipeline builds in progress on any device, oldest first.
+static SHADER_BUILDS: Mutex<Vec<ShaderBuildState>> = Mutex::new(Vec::new());
+
+/// Reports a pipeline build through `shader_status` until dropped.
+struct ShaderBuild(u64);
+impl ShaderBuild {
+    fn start(label: &'static str, phase: ShaderPhase) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut builds) = SHADER_BUILDS.lock() {
+            builds.push(ShaderBuildState {
+                id,
+                label,
+                started: Instant::now(),
+                phase,
+            });
+        }
+        Self(id)
+    }
+    fn set(&self, phase: ShaderPhase) {
+        if let Ok(mut builds) = SHADER_BUILDS.lock()
+            && let Some(build) = builds.iter_mut().find(|build| build.id == self.0)
+        {
+            build.phase = phase;
+        }
+    }
+}
+impl Drop for ShaderBuild {
+    fn drop(&mut self) {
+        if let Ok(mut builds) = SHADER_BUILDS.lock() {
+            builds.retain(|build| build.id != self.0);
+        }
+    }
+}
+
+pub(crate) struct ShaderStatus {
+    /// For example "Compiling GPU shaders · Beaver path tracer · 3:12".
+    pub summary: String,
+    pub detail: &'static str,
+}
+/// The oldest GPU pipeline build still running, if any. GPU renders wait for it.
+pub(crate) fn shader_status() -> Option<ShaderStatus> {
+    let builds = SHADER_BUILDS.lock().ok()?;
+    let build = builds.first()?;
+    let seconds = build.started.elapsed().as_secs();
+    let (verb, detail) = match build.phase {
+        ShaderPhase::Loading => ("Loading", "Loading the cached GPU shaders."),
+        ShaderPhase::Compiling { cached: true } => (
+            "Compiling",
+            "GPU renders wait for the shader compiler after Beaver3D is installed or \
+             updated. The compiled shaders are cached, so later launches skip this.",
+        ),
+        ShaderPhase::Compiling { cached: false } => (
+            "Compiling",
+            "GPU renders start when the shader compiler finishes.",
+        ),
+    };
+    Some(ShaderStatus {
+        summary: format!(
+            "{verb} GPU shaders · {} · {}:{:02}",
+            build.label,
+            seconds / 60,
+            seconds % 60
+        ),
+        detail,
+    })
+}
+
+/// Camera/render state, scene storage and the read-write film, in binding order.
+/// The DX12 shader cache derives its HLSL registers from this table.
+const TRACE_BINDINGS: [wgpu::BindGroupLayoutEntry; 9] = {
+    use wgpu::BufferBindingType::{Storage, Uniform};
+    [
+        buffer_entry(0, Uniform),
+        buffer_entry(1, Storage { read_only: true }),
+        buffer_entry(2, Storage { read_only: true }),
+        buffer_entry(3, Storage { read_only: true }),
+        buffer_entry(4, Storage { read_only: true }),
+        buffer_entry(5, Storage { read_only: false }),
+        buffer_entry(6, Storage { read_only: true }),
+        buffer_entry(7, Storage { read_only: true }),
+        buffer_entry(8, Storage { read_only: true }),
+    ]
+};
 const IN_FLIGHT: usize = 4;
 /// Longest wait for any single GPU submission before falling back to the CPU.
 const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -49,11 +175,8 @@ pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
         // Keep API validation; shader debug output disables DXC optimization and
         // makes the full reference model prohibitively expensive to compile.
         descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
-        let compiler = std::env::current_exe()
-            .expect("Windows executable path")
-            .with_file_name("dxcompiler.dll");
         descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
-            dxc_path: compiler.to_string_lossy().into_owned(),
+            dxc_path: dxc_path().to_string_lossy().into_owned(),
             max_shader_model: wgpu::DxcShaderModel::V6_7,
         };
         descriptor
@@ -61,6 +184,41 @@ pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
     #[cfg(not(target_os = "windows"))]
     descriptor
 }
+
+#[cfg(target_os = "windows")]
+fn dxc_path() -> std::path::PathBuf {
+    std::env::current_exe()
+        .expect("Windows executable path")
+        .with_file_name("dxcompiler.dll")
+}
+
+/// Every Beaver3D device, including the display device eframe opens. DX12
+/// devices also accept the trace pipelines as cached DXIL (see `shader_cache`).
+pub fn device_descriptor(
+    adapter: &wgpu::Adapter,
+    label: &'static str,
+) -> wgpu::DeviceDescriptor<'static> {
+    let passthrough = wgpu::Features::EXPERIMENTAL_PASSTHROUGH_SHADERS;
+    let cached_dxil = cfg!(target_os = "windows")
+        && adapter.get_info().backend == wgpu::Backend::Dx12
+        && adapter.features().contains(passthrough);
+    let mut required_features = wgpu::Features::empty();
+    required_features.set(passthrough, cached_dxil);
+    wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_limits: device_limits(adapter),
+        required_features,
+        experimental_features: if cached_dxil {
+            // SAFETY: the only passthrough shaders are DXIL that shader_cache
+            // compiles from naga's HLSL for the matching pipeline layout.
+            unsafe { wgpu::ExperimentalFeatures::enabled() }
+        } else {
+            wgpu::ExperimentalFeatures::disabled()
+        },
+        ..Default::default()
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Parameters {
@@ -679,16 +837,35 @@ impl RenderDevice {
         if let Some(context) = cached.as_ref() {
             return Ok(context.clone());
         }
-        let (device, queue) =
-            pollster::block_on(self.adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("Beaver3D render device"),
-                required_limits: device_limits(&self.adapter),
-                ..Default::default()
-            }))
-            .map_err(|error| format!("Could not open {}: {error}", self.name))?;
+        let (device, queue) = pollster::block_on(
+            self.adapter
+                .request_device(&device_descriptor(&self.adapter, "Beaver3D render device")),
+        )
+        .map_err(|error| format!("Could not open {}: {error}", self.name))?;
         let context = Arc::new(GpuContext::new(device, queue, self.adapter.get_info()));
         *cached = Some(context.clone());
         Ok(context)
+    }
+
+    /// Builds render pipelines in the background so the first render after launch
+    /// does not wait for shader compilation. Devices are warmed in order; on DX12
+    /// later ones load the DXIL the first one cached.
+    pub(crate) fn warm_pipelines(devices: Vec<Arc<Self>>, photons: bool) {
+        if devices.is_empty() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("beaver-pipeline-warmup".into())
+            .spawn(move || {
+                for device in devices {
+                    if let Err(error) = device.context().and_then(|gpu| gpu.warm(photons)) {
+                        eprintln!("GPU pipeline warm-up on {}: {error}", device.name);
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("GPU pipeline warm-up: {error}");
+        }
     }
 }
 
@@ -747,7 +924,9 @@ impl GpuContext {
             Err(errors.join("; "))
         }
     }
-    fn pipeline(&self) -> Result<(wgpu::ComputePipeline, wgpu::BindGroupLayout), String> {
+    fn pipeline(
+        &self,
+    ) -> Result<(wgpu::ComputePipeline, wgpu::BindGroupLayout), String> {
         let mut cache = self
             .pipeline
             .lock()
@@ -755,48 +934,16 @@ impl GpuContext {
         if let Some(pipeline) = cache.as_ref() {
             return Ok(pipeline.clone());
         }
-        let result = self.check(|| {
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Beaver path tracer"),
-                    source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-                });
-            let layout = self
-                .device
+        let entries = TRACE_BINDINGS;
+        let layout = self.check(|| {
+            self.device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("Trace inputs"),
-                    entries: &[
-                        buffer_entry(0, wgpu::BufferBindingType::Uniform),
-                        buffer_entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_entry(2, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_entry(3, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_entry(4, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_entry(5, wgpu::BufferBindingType::Storage { read_only: false }),
-                        buffer_entry(6, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_entry(7, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_entry(8, wgpu::BufferBindingType::Storage { read_only: true }),
-                    ],
-                });
-            let pipeline_layout =
-                self.device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("Trace pipeline layout"),
-                        bind_group_layouts: &[&layout],
-                        push_constant_ranges: &[],
-                    });
-            let pipeline = self
-                .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("Progressive GPU tracing"),
-                    layout: Some(&pipeline_layout),
-                    module: &module,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
-            (pipeline, layout)
+                    entries: &entries,
+                })
         })?;
+        let shader = &TRACE;
+        let result = (self.compute_pipeline(shader, &layout)?, layout);
         *cache = Some(result.clone());
         Ok(result)
     }
@@ -804,80 +951,124 @@ impl GpuContext {
         &self,
         layout: &wgpu::BindGroupLayout,
     ) -> Result<wgpu::ComputePipeline, String> {
-        let mut cache = self
-            .photon_pipeline
-            .lock()
-            .map_err(|_| "GPU photon pipeline cache is unavailable")?;
-        if let Some(pipeline) = cache.as_ref() {
-            return Ok(pipeline.clone());
-        }
-        let pipeline = self.check(|| {
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Beaver photon tracer"),
-                    source: wgpu::ShaderSource::Wgsl(PHOTON_SHADER.into()),
-                });
-            let layout = self
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Photon pipeline layout"),
-                    bind_group_layouts: &[layout],
-                    push_constant_ranges: &[],
-                });
-            self.device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("Photon tracing"),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some("trace_photons"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-        })?;
-        *cache = Some(pipeline.clone());
-        Ok(pipeline)
+        let shader = &PHOTONS;
+        self.cached_pipeline(
+            shader,
+            layout,
+            &self.photon_pipeline,
+        )
+    }
+    fn resolve_pipeline(
+        &self,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Result<wgpu::ComputePipeline, String> {
+        self.cached_pipeline(
+            &RESOLVE,
+            layout,
+            &self.resolve_pipeline,
+        )
+    }
+    fn adaptive_pipeline(
+        &self,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Result<wgpu::ComputePipeline, String> {
+        self.cached_pipeline(
+            &ADAPTIVE,
+            layout,
+            &self.adaptive_pipeline,
+        )
     }
 
-    fn film_pipeline(
+    fn cached_pipeline(
         &self,
-        source: &'static str,
-        entry: &'static str,
+        shader: &Shader,
         layout: &wgpu::BindGroupLayout,
         cache: &Mutex<Option<wgpu::ComputePipeline>>,
     ) -> Result<wgpu::ComputePipeline, String> {
         let mut cached = cache
             .lock()
-            .map_err(|_| "GPU film pipeline cache is unavailable")?;
+            .map_err(|_| "GPU pipeline cache is unavailable")?;
         if let Some(pipeline) = cached.as_ref() {
             return Ok(pipeline.clone());
         }
-        let pipeline = self.check(|| {
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(entry),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                });
-            let layout = self
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(entry),
-                    bind_group_layouts: &[layout],
-                    push_constant_ranges: &[],
-                });
+        let pipeline = self.compute_pipeline(shader, layout)?;
+        *cached = Some(pipeline.clone());
+        Ok(pipeline)
+    }
+
+    /// On DX12, prefer cached DXIL: wgpu would otherwise run the full DXC
+    /// optimization of the shader again on every launch.
+    fn compute_pipeline(
+        &self,
+        shader: &Shader,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Result<wgpu::ComputePipeline, String> {
+        let create = |module: &wgpu::ShaderModule| {
+            let pipeline_layout =
+                self.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(shader.label),
+                        bind_group_layouts: &[layout],
+                        push_constant_ranges: &[],
+                    });
             self.device
                 .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some(entry),
+                    label: Some(shader.label),
+                    layout: Some(&pipeline_layout),
+                    module,
+                    entry_point: Some(shader.entry),
                     compilation_options: Default::default(),
                     cache: None,
                 })
-        })?;
-        *cached = Some(pipeline.clone());
-        Ok(pipeline)
+        };
+        let build = ShaderBuild::start(shader.label, ShaderPhase::Loading);
+        #[cfg(target_os = "windows")]
+        match self.check(|| shader_cache::load(&self.device, shader, &build)) {
+            Ok(Ok(Some(cached))) => match self.check(|| create(&cached.module)) {
+                Ok(pipeline) => return Ok(pipeline),
+                Err(error) => {
+                    cached.discard();
+                    eprintln!("Cached DXIL for {} was rejected: {error}", shader.label);
+                }
+            },
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) | Err(error) => {
+                eprintln!("Cached DXIL for {} is unavailable: {error}", shader.label);
+            }
+        }
+        build.set(ShaderPhase::Compiling { cached: false });
+        self.check(|| {
+            create(
+                &self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(shader.label),
+                        source: wgpu::ShaderSource::Wgsl(shader.source.into()),
+                    }),
+            )
+        })
+    }
+
+    /// Build each render pipeline in the background under the device lock.
+    fn warm(&self, photons: bool) -> Result<(), String> {
+        let serial = || self.serial.lock().map_err(|_| "GPU worker lock is unavailable");
+        let layout = {
+            let _serial = serial()?;
+            self.pipeline()?.1
+        };
+        {
+            let _serial = serial()?;
+            self.resolve_pipeline(&layout)?;
+        }
+        {
+            let _serial = serial()?;
+            self.adaptive_pipeline(&layout)?;
+        }
+        if photons {
+            let _serial = serial()?;
+            self.photon_pipeline(&layout)?;
+        }
+        Ok(())
     }
 
     /// Waits for `index`, which must be the newest submission, after settling
@@ -1118,14 +1309,7 @@ impl GpuContext {
         let (pipeline, layout) = self.pipeline()?;
         let adaptive_pipeline = request
             .adaptive
-            .map(|_| {
-                self.film_pipeline(
-                    ADAPTIVE_SHADER,
-                    "converge_groups",
-                    &layout,
-                    &self.adaptive_pipeline,
-                )
-            })
+            .map(|_| self.adaptive_pipeline(&layout))
             .transpose()?;
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
@@ -1236,12 +1420,7 @@ impl GpuContext {
         let film_planes = u64::from(lanes) * lane_planes + resolve_planes + u64::from(paged);
         let film_bytes = plane_bytes * film_planes;
         let resolve_pipeline = if resolve_planes != 0 {
-            Some(self.film_pipeline(
-                RESOLVE_SHADER,
-                "resolve_film",
-                &layout,
-                &self.resolve_pipeline,
-            )?)
+            Some(self.resolve_pipeline(&layout)?)
         } else {
             None
         };
@@ -2043,7 +2222,7 @@ fn parameters(
         ],
     }
 }
-fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
+const fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -2084,6 +2263,29 @@ mod tests {
             "DXC runtime must be staged beside tests"
         );
         assert!(compiler.with_file_name("dxil.dll").is_file());
+    }
+    #[test]
+    fn shader_status_follows_the_oldest_build_until_it_finishes() {
+        assert!(shader_status().is_none());
+        let trace = ShaderBuild::start("Beaver path tracer", ShaderPhase::Loading);
+        let film = ShaderBuild::start("resolve_film", ShaderPhase::Loading);
+        let status = shader_status().unwrap();
+        assert_eq!(
+            status.summary,
+            "Loading GPU shaders · Beaver path tracer · 0:00"
+        );
+        trace.set(ShaderPhase::Compiling { cached: true });
+        let status = shader_status().unwrap();
+        assert!(
+            status
+                .summary
+                .starts_with("Compiling GPU shaders · Beaver path tracer")
+        );
+        assert!(status.detail.contains("later launches"));
+        drop(trace);
+        assert!(shader_status().unwrap().summary.contains("resolve_film"));
+        drop(film);
+        assert!(shader_status().is_none());
     }
     #[test]
     fn shader_parses_and_validates_without_a_gpu() {

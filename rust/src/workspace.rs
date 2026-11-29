@@ -137,6 +137,13 @@ impl BeaverApp {
                             .weak(),
                         );
                         ui.separator();
+                        if let Some(shaders) = crate::gpu::shader_status() {
+                            ui.label(RichText::new(&shaders.summary).small())
+                                .on_hover_text(shaders.detail);
+                            ui.separator();
+                            // Advance the elapsed time without repainting every frame.
+                            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                        }
                         if let Some(job) = &self.output_job
                             && ui
                                 .scope(|ui| {

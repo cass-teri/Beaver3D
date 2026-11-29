@@ -163,7 +163,7 @@ impl BeaverApp {
         let plugins = plugins::Plugins::load(preferences.value("plugins"));
         let mut panel_layout = panel_layout::PanelLayout::load(&preferences);
         panel_layout.add_plugin_panels(plugins.ids().filter(|&id| plugins.is_enabled(id)));
-        Self {
+        let app = Self {
             timeline: Default::default(),
             wire: preferences.flag("wireframe", false),
             grid: preferences.flag("compositionGuides", true),
@@ -232,7 +232,9 @@ impl BeaverApp {
             raw_texture: None,
             idle_since: std::time::Instant::now(),
             preview_error_reported: false,
-        }
+        };
+        app.warm_render_pipelines();
+        app
     }
     fn remember_preference(&mut self, key: &str, value: Value) {
         if let Err(error) = self.preferences.set(key, value) {
@@ -1240,10 +1242,8 @@ fn main() -> eframe::Result {
 
     let setup = eframe::egui_wgpu::WgpuSetupCreateNew {
         instance_descriptor: gpu::instance_descriptor(),
-        device_descriptor: std::sync::Arc::new(|adapter| wgpu::DeviceDescriptor {
-            label: Some("Beaver studio GPU"),
-            required_limits: gpu::device_limits(adapter),
-            ..Default::default()
+        device_descriptor: std::sync::Arc::new(|adapter| {
+            gpu::device_descriptor(adapter, "Beaver studio GPU")
         }),
         ..Default::default()
     };
