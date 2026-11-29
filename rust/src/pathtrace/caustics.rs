@@ -197,12 +197,14 @@ impl Caustics {
         );
         let sides = if material.analytic { 1. } else { 2. };
         let (uv, uv1) = scene.uv(&hit);
-        let opacity = material.opacity
+        // Emission is weighted by presence, as in light sampling.
+        let presence = (material.opacity
             * material
                 .maps
                 .get("geometry_opacity")
-                .map_or(1., |map| map.sample(uv, uv1)[0]);
-        if opacity < 0.5 {
+                .map_or(1., |map| map.sample(uv, uv1)[0]))
+        .clamp(0., 1.);
+        if presence <= 0. {
             return None;
         }
         let (direction, launch_weight) = launch(position, outgoing, guide, settings.guiding, rng);
@@ -212,7 +214,7 @@ impl Caustics {
         let light_bit = material.light_bit;
         let mut power = mul(
             surface.emission,
-            launch_weight * sides / emitter.area_pdf.max(1e-20),
+            presence * launch_weight * sides / emitter.area_pdf.max(1e-20),
         );
         let mut ray = Ray {
             origin: add(position, mul(outgoing, 2. * scene.ray_epsilon)),

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Render OpenPBR **Opacity** (`geometry_opacity`) as partial presence, as the reference implementation leaves to renderers. Camera and scattered rays now pass through the missing share of a partially opaque surface instead of treating 0.5 and above as solid and anything lower as absent. Light samples and photons weight partially present emitters by presence, so light and BSDF sampling agree. The OpenPBR Playground's thin-walled bottle (opacity 0.625) previously rendered fully opaque, as saturated green glass. Ambient occlusion, subsurface boundaries and denoiser guides keep the half-coverage cutout. CPU and GPU tracers.
+  - MCP `get_material` and `set_material` include **Thin walled** (`geometry_thin_walled`).
+
 - Keep **Refine viewport while idle** off by default and under the user's control. Store it as a separate viewport preference; scene/project loads, import rollback, renderer/studio presets, MCP edits and send-to-Painter outcomes cannot change it. Only its checkbox or settings-search control changes the preference.
 
 - Show final-render progress in the status bar with a smooth red-to-amber-to-green bar, elapsed time, estimated total duration and time remaining. Estimate from completed samples, include preparation time, and keep finishing/cancellation explicit. Briefly retain the green bar on success and expose timing through MCP application status.

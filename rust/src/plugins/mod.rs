@@ -377,11 +377,18 @@ impl<'a> Host<'a> {
         if current["beaverEditorLight"].is_object() || current["beaverAnalyticLight"] == true {
             return Err("Use the edit_light MCP tool to change lights.".into());
         }
-        if !crate::assets::SURFACE_MAPS
+        let constant = crate::assets::CONSTANT_INPUTS
             .iter()
-            .any(|(name, _, _)| *name == key)
+            .any(|(name, _, _)| *name == key);
+        if !constant
+            && !crate::assets::SURFACE_MAPS
+                .iter()
+                .any(|(name, _, _)| *name == key)
         {
             return Err(format!("{key} is not an OpenPBR input Beaver3D renders."));
+        }
+        if constant && input.get("texture").is_some() {
+            return Err(format!("{key} takes no texture."));
         }
         let valid = match &input {
             Value::Null => true,

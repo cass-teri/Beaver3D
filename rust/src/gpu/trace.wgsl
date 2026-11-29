@@ -164,7 +164,7 @@ fn triangle_hit(t:Triangle,index:u32,ray:Ray,limit:f32)->Hit {
     let distance=dot(e2,q)*inv;if distance<=0.00001||distance>=limit{return miss;}
     return Hit(distance,index,vec3f(1.0-u-v,u,v));
 }
-fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,target_index:u32,rng:ptr<function,u32>)->Hit {
+fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,presence:bool,target_index:u32,rng:ptr<function,u32>)->Hit {
     var closest=Hit(1e30,MISS,vec3f(0.0));
     let parallel=abs(ray.direction)<vec3f(1e-12);
     let inverse=1.0/select(ray.direction,vec3f(1.0),parallel);
@@ -195,9 +195,11 @@ fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,target_index:u32,rng
                     // Finite USD lights do not cast shadows from other lights.
                     if (m.physical.z == 1.0 && (primary || (shadow && index!=target_index))) || (plate && !plates) {continue;}
                     var opaque=opacity>=0.5;
-                    if plate {
+                    if shadow && index==target_index {
+                        opaque=opacity>0.0;
+                    } else if plate || (presence && !shadow) {
                         opaque = opacity >= 1.0 || (opacity > 0.0 && random(rng) < opacity);
-                    } else if shadow && params.reconstruction.y>0.5 && index!=target_index {
+                    } else if shadow && params.reconstruction.y>0.5 {
                         // Translucent shadows weight transmission explicitly.
                         var transmission=0.0;
                         if params.reconstruction.w<=0.5 {
@@ -217,12 +219,13 @@ fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,target_index:u32,rng
 }
 fn hit_camera(ray:Ray,primary:bool)->Hit {
     var unused_rng=0u;
-    return closest_hit(ray,primary,false,false,MISS,&unused_rng);
+    return closest_hit(ray,primary,false,false,false,MISS,&unused_rng);
 }
 fn shadow_hit(ray:Ray,primary:bool,target_index:u32,rng:ptr<function,u32>)->Hit {
-    return closest_hit(ray,primary,true,false,target_index,rng);
+    return closest_hit(ray,primary,true,false,false,target_index,rng);
 }
 fn hit(ray:Ray)->Hit {return hit_camera(ray,false);}
+fn scatter_hit(ray:Ray,rng:ptr<function,u32>)->Hit {return closest_hit(ray,false,false,false,true,MISS,rng);}
 fn paint_linear(packed: f32) -> vec3f {
     let rgb = u32(packed);
     let value = vec3f(f32((rgb >> 16u) & 255u), f32((rgb >> 8u) & 255u), f32(rgb & 255u)) / 255.0;
@@ -685,9 +688,12 @@ fn emitter_sample(position:vec3f,normal:vec3f,rng:ptr<function,u32>)->EmitterSam
     let origin=position+normal*select(-params.transport.w,params.transport.w,dot(normal,wi)>0.0);
     let visible=shadow_hit(Ray(origin,wi),false,emitter.triangle,rng).index==emitter.triangle;
     let uv=uv_at(t,bary);
-    if m.surface.y*sample_map(m.maps[4],uv).x<0.5 {return miss;}
+    // Scattered rays hit a partially present emitter in proportion to its
+    // presence; light samples weight its emission the same way.
+    let presence=clamp(m.surface.y*sample_map(m.maps[4],uv).x,0.0,1.0);
+    if presence<=0.0 {return miss;}
     let light_surface=surface(Hit(0.0,emitter.triangle,bary),Ray(position+delta,wi));
-    let emission=beaver_openpbr_prepare(light_surface.reference).emission;
+    let emission=beaver_openpbr_prepare(light_surface.reference).emission*presence;
     return EmitterSample(emission,wi,emitter.area_pdf*distance2/abs(facing),visible);
 }
 
@@ -807,13 +813,15 @@ fn light_point(position:vec3f,rng:ptr<function,u32>)->LightPoint {
     let facing=dot(light_normal,-wi);
     let m=materials[u32(t.p0.w)];
     if distance2<=1e-8 || abs(facing)<=1e-8 || (m.physical.z>=0.5 && facing<=0.0) {return miss;}
-    if m.surface.y*sample_map(m.maps[4],uv_at(t,bary)).x<0.5 {return miss;}
+    if m.surface.y*sample_map(m.maps[4],uv_at(t,bary)).x<=0.0 {return miss;}
     return LightPoint(delta,wi,emitter.area_pdf*distance2/abs(facing),emitter.triangle,bary);
 }
 // Emitted radiance toward a shading point from a sampled emitter point.
 fn light_radiance(light:LightPoint,position:vec3f)->vec3f {
     let light_surface=surface(Hit(0.0,light.triangle,light.bary),Ray(position+light.offset,light.direction));
-    return beaver_openpbr_prepare(light_surface.reference).emission;
+    // Weighted by presence, as in emitter_sample.
+    let presence=clamp(light_surface.reference.p[3].w,0.0,1.0);
+    return beaver_openpbr_prepare(light_surface.reference).emission*presence;
 }
 fn henyey_greenstein(g_in:f32,cosine:f32)->f32 {
     let g=clamp(g_in,-0.999,0.999);
@@ -1158,9 +1166,11 @@ fn trace_photons(@builtin(global_invocation_id) id: vec3u) {
     let analytic = light.physical.z >= 0.5;
     let outward = select(-normal, normal, analytic || random(&rng) < 0.5);
     let uv = uv_at(t, bary);
-    if light.surface.y * sample_map(light.maps[4], uv).x < 0.5 { return; }
+    // Emission is weighted by presence, as in light sampling.
+    let presence = clamp(light.surface.y * sample_map(light.maps[4], uv).x, 0.0, 1.0);
+    if presence <= 0.0 { return; }
     let emission = light.emission.xyz * sample_map(light.maps[9], uv) *
-        max(0.0, light.emission.w * sample_map(light.maps[10], uv).x);
+        max(0.0, light.emission.w * sample_map(light.maps[10], uv).x) * presence;
     let launch = launch_photon(point, outward, &rng);
     if launch.w == 0.0 { return; }
     var power = emission * (launch.w * select(2.0, 1.0, analytic) / max(1e-20, emitter.area_pdf));
@@ -1250,7 +1260,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
     loop {
         if depth>params.tile.w {break;}
         if depth==1u && !continued {direct=radiance;direct_adjustment=adjustment;continued=true;}
-        var h=primary_hit;if depth>0u {h=hit(ray);}
+        var h=primary_hit;if depth>0u {h=scatter_hit(ray,rng);}
         if h.index==MISS {
             var weight=1.0;if depth>0u && !previous_delta && !(previous_volume && params.scene.w==0u) {weight=mis(previous_pdf,environment_pdf(ray.direction,previous_normal));}
             if chain_crossed {weight*=1.0-chain_probability;}
@@ -1549,7 +1559,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
     var value=FilmPixel();
     // Camera coverage is a primary-intersection property, independent of
     // divergent bounce termination. Reuse this hit inside the integrator.
-    let primary_hit=closest_hit(initial,true,false,true,MISS,&rng);
+    let primary_hit=closest_hit(initial,true,false,true,true,MISS,&rng);
     if primary_hit.index==MISS {
         let shadow = ground_shadow(initial, &rng);
         value.beauty.a=shadow;

@@ -19,8 +19,14 @@ pub(crate) mod tools;
 
 use super::{Host, LIGHT_ANGLE, MANAGED_SETTINGS, Manifest, Plugin, RenderRequest};
 use crate::{
-    assets::SURFACE_MAPS, document::*, editor_lights, models, panel_icons::Icon,
-    panel_widgets as controls, render_controls::RenderOverride, section, viewport::Camera,
+    assets::{CONSTANT_INPUTS, SURFACE_MAPS},
+    document::*,
+    editor_lights, models,
+    panel_icons::Icon,
+    panel_widgets as controls,
+    render_controls::RenderOverride,
+    section,
+    viewport::Camera,
 };
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
@@ -65,6 +71,10 @@ const SUMMARY_INPUTS: [&str; 9] = [
     "emission_luminance",
     "geometry_opacity",
 ];
+/// Every OpenPBR input get_material reports and set_material accepts.
+fn material_inputs() -> impl Iterator<Item = &'static (&'static str, &'static str, V3)> {
+    SURFACE_MAPS.iter().chain(&CONSTANT_INPUTS)
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -620,9 +630,8 @@ impl McpServer {
         }
         let mut updates = Vec::new();
         for (key, value) in inputs {
-            let Some((_, label, default)) = SURFACE_MAPS
-                .iter()
-                .find(|(name, _, _)| *name == key.as_str())
+            let Some((_, label, default)) =
+                material_inputs().find(|(name, _, _)| *name == key.as_str())
             else {
                 return Err(format!(
                     "{key} is not an OpenPBR input Beaver3D renders; get_material lists them."
@@ -1142,7 +1151,7 @@ fn get_material(args: &Value, host: &Host<'_>) -> Result<Value, String> {
     let index = find_material(host, &args["material"])?;
     let material = &host.document().materials[index];
     let mut inputs = Map::new();
-    for (key, label, default) in SURFACE_MAPS {
+    for &(key, label, default) in material_inputs() {
         let input = &material["inputs"][key];
         let mut entry = json!({
             "label": label,

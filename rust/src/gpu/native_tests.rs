@@ -649,6 +649,63 @@ fn native_glass_without_caustics_matches_cpu_and_does_not_sparkle() {
 }
 
 #[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_fractional_presence_matches_cpu() {
+    // A red pane at 0.625 opacity over the lit floor. OpenPBR opacity is
+    // presence, so camera and scattered rays see the floor through the rest.
+    let pane_scene = |opacity: f32| {
+        let mut doc = crate::emitters::test_scene();
+        let mut pane = crate::document::material("pane", [1., 0., 0.], 0., 0.5);
+        crate::document::set_input(&mut pane, "geometry_opacity", [opacity; 3]);
+        doc.materials.push(pane);
+        doc.triangles.push(crate::document::Triangle {
+            positions: [[-3., -3., 0.5], [5., -3., 0.5], [-3., 5., 0.5]],
+            normals: [[0., 0., 1.]; 3],
+            uv: [[0.; 2]; 3],
+            colors: None,
+            uv1: None,
+            material: 2,
+        });
+        let mut req = request(doc);
+        req.camera.distance = 3.;
+        req.options.transport.alpha_shadows = true;
+        req.samples = 256;
+        req.bounces = 4;
+        req
+    };
+    let context = device(wgpu::Limits::default());
+    let req = pane_scene(0.625);
+    let cpu_image = cpu(&req);
+    let gpu = context
+        .render(&req, &AtomicBool::new(false), |_, _| {})
+        .unwrap()
+        .unwrap();
+    let opaque = cpu(&pane_scene(1.));
+    let mean = |image: &ColorImage, channel: usize| {
+        let mut sum = 0.;
+        for y in 13..18 {
+            for x in 13..18 {
+                sum += f32::from(image.pixels[y * 32 + x].to_array()[channel]) / 25.;
+            }
+        }
+        sum
+    };
+    for channel in 0..3 {
+        let (a, b) = (mean(&cpu_image, channel), mean(&gpu, channel));
+        assert!((a - b).abs() < 10., "channel {channel}: CPU {a}, GPU {b}");
+    }
+    // The grey floor adds green that the opaque red pane does not show: about
+    // 9 levels here (33.5 against 24.9 on an RTX 3080 Ti), against noise of about 1.
+    // A GPU that cut the pane out at half coverage would match the opaque value.
+    assert!(
+        mean(&gpu, 1) > mean(&opaque, 1) + 5.,
+        "partial {} opaque {}",
+        mean(&gpu, 1),
+        mean(&opaque, 1)
+    );
+}
+
+#[test]
 #[ignore = "Requires a native compute GPU. Run cargo test native_compute_regression -- --ignored --nocapture"]
 fn native_compute_regression() {
     let context = Arc::new(device(wgpu::Limits::default()));

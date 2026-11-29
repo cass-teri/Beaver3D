@@ -569,6 +569,21 @@ fn camera_and_materials_change_and_undo() {
         material["inputs"]["specular_roughness"]["value"],
         json!([0.2, 0.2, 0.2])
     );
+    // Inputs without textures, such as the thin-walled switch, are reachable too.
+    assert_eq!(
+        material["inputs"]["geometry_thin_walled"]["value"],
+        json!([0.0, 0.0, 0.0])
+    );
+    session.ok(
+        "set_material",
+        json!({"material": 0, "inputs": {"geometry_thin_walled": 1}}),
+    );
+    let material: Value =
+        serde_json::from_str(&text(&session.ok("get_material", json!({"material": 0})))).unwrap();
+    assert_eq!(
+        material["inputs"]["geometry_thin_walled"]["value"],
+        json!([1.0, 1.0, 1.0])
+    );
     assert!(
         session
             .refused(
@@ -586,7 +601,7 @@ fn camera_and_materials_change_and_undo() {
             .contains("no material")
     );
 
-    session.ok("undo", json!({"steps": 3}));
+    session.ok("undo", json!({"steps": 4}));
     assert_eq!(session.app.doc.materials[0]["inputs"], before);
     assert!((session.app.camera.yaw - yaw).abs() < 1e-6);
 }

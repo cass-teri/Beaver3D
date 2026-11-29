@@ -77,6 +77,9 @@ pub const SURFACE_MAPS: [(&str, &str, V3); 42] = [
         [1.; 3],
     ),
 ];
+/// Rendered OpenPBR inputs that take no texture.
+pub const CONSTANT_INPUTS: [(&str, &str, V3); 1] =
+    [("geometry_thin_walled", "Thin walled (1 or 0)", [0.; 3])];
 
 /// Fitted filmic display curve, applied after exposure; raw radiance stays linear.
 pub fn filmic(v: f32) -> f32 {

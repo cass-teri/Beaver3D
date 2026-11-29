@@ -437,12 +437,13 @@ impl TraceScene {
                 * m.maps
                     .get("geometry_opacity")
                     .map_or(1., |map| map.sample(uv, uv1)[0]);
-            if m.plate {
-                // Sample soft alpha on camera rays. Guides use any nonzero coverage.
-                opacity >= 1.
-                    || (opacity > 0. && rng.as_deref_mut().is_none_or(|rng| rng.next() < opacity))
-            } else {
-                opacity >= 0.5
+            match rng.as_deref_mut() {
+                // OpenPBR opacity is fractional presence, which the reference BSDF
+                // leaves to the renderer: traced paths pass through stochastically.
+                Some(rng) => opacity >= 1. || (opacity > 0. && rng.next() < opacity),
+                // Guides use any nonzero plate coverage; other queries cut out at half.
+                None if m.plate => opacity > 0.,
+                None => opacity >= 0.5,
             }
         })
     }
@@ -471,7 +472,11 @@ impl TraceScene {
                         .map_or(1., |map| map.sample(uv, uv1)[0])
                 };
                 let opacity = (material.opacity * sample("geometry_opacity")).clamp(0., 1.);
-                if target == Some(hit.triangle) || !self.alpha_shadows {
+                // Emitter samples weight their emission by presence instead.
+                if target == Some(hit.triangle) {
+                    return opacity > 0.;
+                }
+                if !self.alpha_shadows {
                     return opacity >= 0.5;
                 }
                 if self.surface_override == SurfaceOverride::Clay && !material.analytic {
@@ -974,11 +979,15 @@ impl TraceScene {
         }
         let uv = interpolate(triangle.uv, bary);
         let uv1 = interpolate(triangle.uv1.unwrap_or(triangle.uv), bary);
-        let opacity = material
-            .maps
-            .get("geometry_opacity")
-            .map_or(1., |map| map.sample(uv, uv1)[0]);
-        if material.opacity * opacity < 0.5 {
+        // Camera and scattered rays hit a partially present emitter in proportion
+        // to its presence; light samples weight its emission the same way.
+        let presence = (material.opacity
+            * material
+                .maps
+                .get("geometry_opacity")
+                .map_or(1., |map| map.sample(uv, uv1)[0]))
+        .clamp(0., 1.);
+        if presence <= 0. {
             return None;
         }
         let emission = self
@@ -995,7 +1004,7 @@ impl TraceScene {
             )
             .emission;
         Some(EmitterLight {
-            emission,
+            emission: mul(emission, presence),
             direction: wi,
             pdf: emitter.area_pdf * distance2 / facing.abs(),
             triangle: emitter.triangle as usize,
@@ -3781,6 +3790,54 @@ mod tests {
             .filter(|_| scene.shadow_hit(ray, false, None, &mut rng).is_some())
             .count();
         assert!((2900..3200).contains(&blocked), "{blocked}");
+    }
+    #[test]
+    fn traced_rays_hit_fractional_presence_stochastically() {
+        let mut doc =
+            Document::obj("v -1 -1 0\nv 1 -1 0\nv 0 1 0\nf 1 2 3", "bottle".into()).unwrap();
+        doc.materials[0]["inputs"]["geometry_opacity"] = json!({"value": [0.625, 0.625, 0.625]});
+        let scene = scene(&doc);
+        let ray = Ray {
+            origin: [0., 0., 2.],
+            direction: [0., 0., -1.],
+        };
+        // Queries without a random stream keep the half-coverage cutout.
+        assert!(scene.hit(ray).is_some());
+        let mut rng = Rng::new(0, 0);
+        let hits = (0..4096)
+            .filter(|_| {
+                scene
+                    .hit_filtered(ray, f32::INFINITY, true, true, Some(&mut rng))
+                    .is_some()
+            })
+            .count();
+        assert!((2400..2720).contains(&hits), "{hits}");
+    }
+    #[test]
+    fn partially_present_emitters_match_between_light_and_bsdf_sampling() {
+        let pixels: Vec<_> = (12..20)
+            .flat_map(|y| (12..20).map(move |x| (x, y)))
+            .collect();
+        let mean = |image: Vec<V3>| image.iter().map(|v| v[0]).sum::<f32>() / image.len() as f32;
+        let full = mean(emitter_measure(
+            &scene(&crate::emitters::test_scene()),
+            512,
+            &pixels,
+        ));
+        for opacity in [0.25, 0.75] {
+            let mut doc = crate::emitters::test_scene();
+            doc.materials[1]["inputs"]["geometry_opacity"] =
+                json!({"value": [opacity, opacity, opacity]});
+            let sampled = mean(emitter_measure(&scene(&doc), 512, &pixels));
+            let mut unsampled = scene(&doc);
+            unsampled.emitters.entries.clear();
+            unsampled.emitters.area_pdfs.fill(0.);
+            let continued = mean(emitter_measure(&unsampled, 8192, &pixels));
+            for estimate in [sampled, continued] {
+                let ratio = estimate / full;
+                assert!((ratio - opacity).abs() < 0.1, "{opacity}: {ratio}");
+            }
+        }
     }
 
     #[test]
