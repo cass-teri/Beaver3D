@@ -709,3 +709,42 @@ fn turning_the_plugin_off_stops_the_server() {
     let error = server::call("get_scene", &json!({})).unwrap_err();
     assert!(error.contains("not running"), "{error}");
 }
+
+#[test]
+fn render_pause_resume_and_cancel_round_trip_over_mcp() {
+    let mut session = Session::new();
+    assert!(text(&session.ok("pause_render", json!({}))).contains("No render"));
+    assert!(text(&session.ok("resume_render", json!({}))).contains("No render"));
+    let mut request = crate::render_job::tests::request();
+    request.samples = crate::render_job::MAX_SAMPLES;
+    request.size = [24, 24];
+    request.full_render = true;
+    session.app.output_job = Some(crate::render_job::RenderJob::start(request, None));
+    session.ok("pause_render", json!({}));
+    session.ok("pause_render", json!({}));
+    let state: Value = serde_json::from_str(&text(
+        &session.ok("get_application_state", json!({"section":"status"})),
+    ))
+    .unwrap();
+    assert_eq!(state["status"]["rendering"]["paused"], true);
+    assert_eq!(state["status"]["rendering"]["targetSamples"], 65_536);
+    let started = Instant::now();
+    let progress = session.ok("get_render", json!({"wait_seconds":600}));
+    assert!(text(&progress).contains("Render paused"));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "paused progress should return immediately"
+    );
+    session.refused("edit_model", json!({"action":"select","model":0}));
+    session.ok("resume_render", json!({}));
+    assert!(!session.app.output_job.as_ref().unwrap().is_paused());
+    session.ok("pause_render", json!({}));
+    session.ok("cancel_render", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.app.output_job.is_some() {
+        assert!(Instant::now() < deadline);
+        session.frame();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(session.app.status.contains("cancelled"));
+}

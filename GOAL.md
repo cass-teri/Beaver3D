@@ -7,6 +7,14 @@
   - [x] Pass seven focused progress checks and all 27 render-job regressions (31 distinct tests), build the Windows release and refresh the worktree's stable MCP bridge. Relaunch the worktree build to see the new UI; the running app was left unchanged.
   - [x] Integrate into main alongside the existing shader-status and send controls, preserving prior edits and staging. Pass all 31 distinct progress/render-job checks; build the normal Windows release and refresh main's stable MCP bridge.
 
+## Render pause
+
+- [x] Pause and resume running final renders without discarding accumulated samples.
+  - [x] Add cooperative CPU/GPU, sequence, distributed tile and deep/layered EXR pause checkpoints, preserving the job and preview; cancellation wakes paused workers.
+  - [x] Add Pause/Resume controls and MCP commands with paused progress reporting.
+  - [x] Verify pause/resume, exact resumed CPU image output, cancellation/drop wakeups, paused EXR exports and MCP round trips. With the existing OpenUSD runtime configured, 324 tests pass and 25 remain ignored; the independently reproduced UV-seam test failure is in unchanged retopology code. Build the Windows release and refresh this worktree's stable MCP bridge.
+  - [x] Integrate into main alongside render progress/ETA, shader status and send controls. Verify Pause/Resume/Cancel through real status-bar clicks at 600 pt and 1440 pt widths; pass 370 regressions with 30 environment-dependent tests ignored and only the previously confirmed UV-seam failure excluded. Build the normal Windows release and refresh main's stable MCP bridge.
+
 ## SpaceMouse navigation
 
 - [ ] Match Fermium-Ooze's SpaceMouse control directions and free flight.

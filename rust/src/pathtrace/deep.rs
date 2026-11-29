@@ -161,7 +161,7 @@ pub(crate) fn render(
     let mut normalized_settings = settings;
     normalized_settings.merge_tolerance *= scene.scene_scale;
     for y in region.y..region.y + region.height {
-        if cancel.load(Ordering::Relaxed) {
+        if !request.checkpoint(cancel) {
             return Ok(None);
         }
         let complete = std::thread::scope(|scope| {

@@ -75,6 +75,8 @@ impl BeaverApp {
             camera: &mut self.camera,
             light_angle: &mut self.light_angle,
             render: RenderView {
+                target_samples: self.output_job.as_ref().map_or(0, |job| job.target),
+                paused: self.output_job.as_ref().is_some_and(|job| job.is_paused()),
                 running,
                 image: self.output_image.as_ref(),
                 alpha: self.output_alpha.as_deref(),
@@ -107,6 +109,11 @@ impl BeaverApp {
                     self.status = error.clone();
                 }
                 self.plugin_render = Some((request.id, outcome));
+            }
+            Some(RenderCommand::Pause(paused)) => {
+                if let Some(job) = &self.output_job {
+                    job.set_paused(paused);
+                }
             }
             Some(RenderCommand::Cancel) => {
                 if let Some(job) = &self.output_job {

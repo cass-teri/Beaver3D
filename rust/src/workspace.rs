@@ -108,7 +108,16 @@ impl BeaverApp {
             .as_ref()
             .map(render_job::RenderJob::progress);
         let status = if let Some(job) = &self.output_job {
-            render_status(progress.unwrap(), &job.backend(), self.output_cancelling)
+            if job.is_paused() && !self.output_cancelling {
+                format!(
+                    "Render paused · {:.0}% · {} elapsed · {}",
+                    progress.unwrap().fraction() * 100.,
+                    format_duration(progress.unwrap().elapsed),
+                    job.backend()
+                )
+            } else {
+                render_status(progress.unwrap(), &job.backend(), self.output_cancelling)
+            }
         } else {
             self.status.clone()
         };
@@ -161,6 +170,16 @@ impl BeaverApp {
                         {
                             job.cancel();
                             self.output_cancelling = true;
+                        }
+                        if let Some(job) = &self.output_job {
+                            let paused = job.is_paused();
+                            if ui.add_enabled(
+                                !self.output_cancelling && !job.finished(),
+                                egui::Button::new(if paused { "Resume render" } else { "Pause render" }),
+                            ).on_hover_text("Pause after in-flight work finishes; resume with accumulated samples intact.")
+                                .clicked() {
+                                job.set_paused(!paused);
+                            }
                         }
                         if self.import_in_progress() && ui.button("Cancel import").clicked() {
                             self.cancel_import();
@@ -734,6 +753,72 @@ fn progress_color(fraction: f32) -> Color32 {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn status_bar_pause_resume_and_cancel_buttons_control_the_running_job() {
+        for width in [600., 1440.] {
+            let mut app = model_editor::tests::app();
+            let mut request = render_job::tests::request();
+            request.samples = render_job::MAX_SAMPLES;
+            let job = render_job::RenderJob::start(request, None);
+            job.set_paused(true);
+            app.output_job = Some(job);
+            let ctx = egui::Context::default();
+            BeaverApp::apply_style(&ctx);
+            let draw = |app: &mut BeaverApp, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.status_bar(ctx),
+                )
+            };
+            let button = |output: &egui::FullOutput, label: &str| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                        let center = text.pos + text.galley.size() * 0.5;
+                        assert!(shape.clip_rect.contains(center), "{label} is clipped");
+                        assert!((0. ..width).contains(&center.x));
+                        Some(center)
+                    }
+                    _ => None,
+                }).unwrap_or_else(|| panic!("Missing {label} at width {width}"))
+            };
+            let click = |app: &mut BeaverApp, label: &str| {
+                let pos = button(&draw(app, vec![]), label);
+                for pressed in [true, false] {
+                    draw(app, vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ]);
+                }
+            };
+            draw(&mut app, vec![]);
+            click(&mut app, "Resume render");
+            assert!(!app.output_job.as_ref().unwrap().is_paused());
+            click(&mut app, "Pause render");
+            assert!(app.output_job.as_ref().unwrap().is_paused());
+            click(&mut app, "Cancel render");
+            assert!(app.output_cancelling);
+            let job = app.output_job.as_ref().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !job.finished() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(job.outcome(), Some(render_job::Outcome::Cancelled));
+        }
+    }
 
     #[test]
     fn render_progress_status_distinguishes_preparation_finishing_and_cancellation() {

@@ -132,6 +132,7 @@ impl Snapshot {
         self.document.validate()?;
         let assets = SceneAssets::new(&self.document);
         Ok(Request {
+            pause: None,
             sampling: self.sampling,
             adaptive: None,
             info: None,
@@ -167,6 +168,9 @@ fn trace_tile(
     );
     film.set_sampling(request.sampling);
     for _ in 0..request.samples {
+        if !request.checkpoint(cancel) {
+            return None;
+        }
         if !film.add_sample(
             scene,
             &request.camera,
@@ -404,6 +408,7 @@ impl Transfer<'_> {
 }
 
 fn on_node(
+    request: &Request,
     host: &str,
     config: &Config,
     snapshot: &[u8],
@@ -440,6 +445,13 @@ fn on_node(
             while let Err(mpsc::RecvTimeoutError::Timeout) =
                 stopped.recv_timeout(Duration::from_millis(100))
             {
+                if request
+                    .pause
+                    .as_ref()
+                    .is_some_and(|pause| pause.is_paused())
+                {
+                    *activity.lock().unwrap() = Instant::now();
+                }
                 if cancel.load(Relaxed) || activity.lock().unwrap().elapsed() >= config.timeout {
                     break;
                 }
@@ -589,7 +601,7 @@ fn render_configured(
     progress(0, tiles.len());
     let mut pending = Vec::new();
     for (index, &rect) in tiles.iter().enumerate() {
-        if cancel.load(Relaxed) {
+        if !request.checkpoint(cancel) {
             return Ok(None);
         }
         if let Some(bytes) = cache.as_ref().and_then(|cache| cache.read(rect)) {
@@ -610,12 +622,13 @@ fn render_configured(
         for host in config.nodes.iter().take(pending.len()) {
             scope.spawn(move || {
                 let result = on_node(
+                    request,
                     host,
                     config,
                     snapshot,
                     cancel,
                     || {
-                        if cancel.load(Relaxed) {
+                        if !request.checkpoint(cancel) {
                             return None;
                         }
                         pending.get(cursor.fetch_add(1, Relaxed)).copied()

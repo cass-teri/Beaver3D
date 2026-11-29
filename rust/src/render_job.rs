@@ -12,7 +12,7 @@ use eframe::egui::{ColorImage, Context};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -92,8 +92,36 @@ impl RenderGpu {
     }
 }
 
+/// Cooperative pause gate shared by the job and all local render workers.
+/// In-flight work finishes before the next checkpoint; accumulation stays alive.
+#[derive(Default)]
+pub(crate) struct RenderPause {
+    paused: Mutex<bool>,
+    wake: Condvar,
+    #[cfg(test)]
+    waiting: AtomicU32,
+}
+impl RenderPause {
+    pub(crate) fn is_paused(&self) -> bool {
+        *self.paused.lock().unwrap()
+    }
+
+    pub(crate) fn checkpoint(&self, cancel: &AtomicBool) -> bool {
+        let mut paused = self.paused.lock().unwrap();
+        while *paused && !cancel.load(Ordering::Relaxed) {
+            #[cfg(test)]
+            self.waiting.fetch_add(1, Ordering::Relaxed);
+            paused = self.wake.wait(paused).unwrap();
+            #[cfg(test)]
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+        !cancel.load(Ordering::Relaxed)
+    }
+}
+
 #[derive(Clone)]
 pub struct Request {
+    pub(crate) pause: Option<Arc<RenderPause>>,
     pub sampling: Sampling,
     pub adaptive: Option<adaptive::Settings>,
     pub info: Option<info::Settings>,
@@ -113,6 +141,13 @@ pub struct Request {
     pub caustics: Option<crate::pathtrace::caustics::Settings>,
 }
 impl Request {
+    pub(crate) fn checkpoint(&self, cancel: &AtomicBool) -> bool {
+        self.pause.as_ref().map_or_else(
+            || !cancel.load(Ordering::Relaxed),
+            |pause| pause.checkpoint(cancel),
+        )
+    }
+
     pub(crate) fn output_rect(&self) -> denoise::Rect {
         self.region
             .unwrap_or_else(|| denoise::Rect::full(self.size))
@@ -137,6 +172,7 @@ impl Request {
 struct State {
     started: Instant,
     elapsed: Mutex<Option<Duration>>,
+    pause: Arc<RenderPause>,
     backend: Mutex<String>,
     cancel: AtomicBool,
     finished: AtomicBool,
@@ -310,10 +346,16 @@ impl RenderJob {
         Self::start_worker(request, Some(context), Some(Export::Deep(path, settings)))
     }
 
-    fn start_worker(request: Request, context: Option<Context>, export: Option<Export>) -> Self {
+    fn start_worker(
+        mut request: Request,
+        context: Option<Context>,
+        export: Option<Export>,
+    ) -> Self {
+        let pause = request.pause.get_or_insert_with(Default::default).clone();
         let state = Arc::new(State {
             started: Instant::now(),
             elapsed: Mutex::new(None),
+            pause,
             backend: Mutex::new(if request.info.is_some() {
                 "Info Channel (CPU)".into()
             } else if request.options.transport.spectrum != Spectrum::Rgb {
@@ -381,14 +423,28 @@ impl RenderJob {
                         }
                         None => run(request, &state, context.as_ref()),
                     }));
-                let outcome = result.unwrap_or_else(|_| {
+                let mut outcome = result.unwrap_or_else(|_| {
                     Outcome::Failed(
                         "The render worker stopped unexpectedly. Try a lower resolution.".into(),
                     )
                 });
+                // Serialize completion with pause requests, including requests after
+                // the last render checkpoint but before publishing the outcome.
+                let mut paused = state.pause.paused.lock().unwrap();
+                while outcome == Outcome::Complete
+                    && *paused
+                    && !state.cancel.load(Ordering::Relaxed)
+                {
+                    paused = state.pause.wake.wait(paused).unwrap();
+                }
+                if outcome == Outcome::Complete && state.cancel.load(Ordering::Relaxed) {
+                    outcome = Outcome::Cancelled;
+                }
                 *state.outcome.lock().unwrap() = Some(outcome);
                 *state.elapsed.lock().unwrap() = Some(state.started.elapsed());
+                *paused = false;
                 state.finished.store(true, Ordering::Release);
+                drop(paused);
                 if let Some(ctx) = context {
                     ctx.request_repaint();
                 }
@@ -404,7 +460,21 @@ impl RenderJob {
         self.state.backend.lock().unwrap().clone()
     }
     pub fn cancel(&self) {
+        // Use the waiter's mutex so a cancellation cannot lose its wakeup.
+        let mut paused = self.state.pause.paused.lock().unwrap();
         self.state.cancel.store(true, Ordering::Relaxed);
+        *paused = false;
+        self.state.pause.wake.notify_all();
+    }
+    pub fn set_paused(&self, value: bool) {
+        let mut paused = self.state.pause.paused.lock().unwrap();
+        if !self.finished() && !self.state.cancel.load(Ordering::Relaxed) {
+            *paused = value;
+            self.state.pause.wake.notify_all();
+        }
+    }
+    pub fn is_paused(&self) -> bool {
+        self.state.pause.is_paused()
     }
     pub fn finished(&self) -> bool {
         self.state.finished.load(Ordering::Acquire)
@@ -449,7 +519,7 @@ fn run_sequence(
         Ok(count) => count,
         Err(error) => return Outcome::Failed(error),
     };
-    if state.cancel.load(Ordering::Relaxed) {
+    if !state.pause.checkpoint(&state.cancel) {
         return Outcome::Cancelled;
     }
     let clip = &request.document.animations[sequence.animation];
@@ -481,7 +551,7 @@ fn run_sequence(
         return Outcome::Failed(format!("Could not save animation metadata: {error}"));
     }
     for index in 0..count {
-        if state.cancel.load(Ordering::Relaxed) {
+        if !state.pause.checkpoint(&state.cancel) {
             return Outcome::Cancelled;
         }
         let frame = sequence.start + i64::from(index) * i64::from(sequence.step);
@@ -515,7 +585,7 @@ fn run_sequence(
         if result != Outcome::Complete {
             return result;
         }
-        if state.cancel.load(Ordering::Relaxed) {
+        if !state.pause.checkpoint(&state.cancel) {
             return Outcome::Cancelled;
         }
         let path = sequence.path(frame);
@@ -691,12 +761,18 @@ fn run_upscaled(mut request: Request, state: &State, context: Option<&Context>) 
         Ok(region) => region,
         Err(error) => return Outcome::Failed(error),
     };
+    if !state.pause.checkpoint(&state.cancel) {
+        return Outcome::Cancelled;
+    }
     let preserve_rgb = request.options.environment_background;
     request.size = request.size.map(|edge| edge.div_ceil(2));
     request.region = None;
     let outcome = run(request, state, context);
     if outcome != Outcome::Complete {
         return outcome;
+    }
+    if !state.pause.checkpoint(&state.cancel) {
+        return Outcome::Cancelled;
     }
     let Some(image) = state.final_image.lock().unwrap().take() else {
         return Outcome::Failed("The upsampler did not receive a render.".into());
@@ -778,6 +854,9 @@ fn run_deep(
     if let Err(error) = validate_request(&request) {
         return Outcome::Failed(error);
     }
+    if !state.pause.checkpoint(&state.cancel) {
+        return Outcome::Cancelled;
+    }
     *state.backend.lock().unwrap() = "Deep image (CPU)".into();
     let scene = match prepare_scene(&request, &state.cancel) {
         Ok(Some(scene)) => scene,
@@ -813,7 +892,7 @@ fn run_deep(
         Err(error) => Outcome::Failed(error.to_string()),
         Ok(None) => Outcome::Cancelled,
         Ok(Some(image)) => {
-            if state.cancel.load(Ordering::Relaxed) {
+            if !state.pause.checkpoint(&state.cancel) {
                 return Outcome::Cancelled;
             }
             if let Err(error) = commit_exr(temporary, path) {
@@ -857,7 +936,7 @@ fn run_layered(
     }
     let mut layers = Vec::with_capacity(layer_count);
     for pass in (1..=PaintedCinema::LAST_PASS).chain(std::iter::once(0)) {
-        if state.cancel.load(Ordering::Relaxed) {
+        if !state.pause.checkpoint(&state.cancel) {
             return Outcome::Cancelled;
         }
         state.samples.store(0, Ordering::Relaxed);
@@ -881,7 +960,7 @@ fn run_layered(
         }
     }
     layers.rotate_right(1);
-    if state.cancel.load(Ordering::Relaxed) {
+    if !state.pause.checkpoint(&state.cancel) {
         return Outcome::Cancelled;
     }
     let mattes = match crate::pathtrace::cryptomatte::render(&request, rect, &state.cancel) {
@@ -975,7 +1054,7 @@ fn validate_request(request: &Request) -> Result<denoise::Rect, String> {
 }
 
 fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcome {
-    let cancelled = || state.cancel.load(Ordering::Relaxed);
+    let cancelled = || !state.pause.checkpoint(&state.cancel);
     let region = match validate_request(&request) {
         Ok(region) => region,
         Err(error) => return Outcome::Failed(error),
@@ -1150,6 +1229,9 @@ fn run(mut request: Request, state: &State, context: Option<&Context>) -> Outcom
     let mut previous_flush = 0;
     state.samples.store(film.samples, Ordering::Relaxed);
     for sample in film.samples..request.samples {
+        if cancelled() {
+            return Outcome::Cancelled;
+        }
         let (trace_scene, options) = if motion.is_empty() {
             (&scene, &request.options)
         } else {
@@ -1536,6 +1618,107 @@ pub(crate) fn write_png_with_alpha(
 pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
+    fn wait_paused(job: &RenderJob) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while job.state.pause.waiting.load(Ordering::Relaxed) == 0 {
+            assert!(
+                !job.finished(),
+                "job completed before reaching its pause checkpoint"
+            );
+            assert!(Instant::now() < deadline, "worker did not pause");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn pause_resume_preserves_cpu_accumulation_and_cancel_wakes_workers() {
+        let mut req = request();
+        req.samples = 32;
+        req.size = [48, 48];
+        req.full_render = true;
+        let baseline = RenderJob::start(req.clone(), None);
+        wait(&baseline);
+        let expected = baseline.take_final_image().unwrap();
+
+        // Start behind a closed gate to exercise a pause during preparation too.
+        let pause = Arc::new(RenderPause::default());
+        *pause.paused.lock().unwrap() = true;
+        req.pause = Some(pause);
+        let job = RenderJob::start(req, None);
+        wait_paused(&job);
+        assert_eq!(job.samples(), 0);
+        job.set_paused(true); // idempotent
+        assert!(!job.finished());
+        job.set_paused(false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while job.samples() == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        job.set_paused(true);
+        wait_paused(&job);
+        let samples = job.samples();
+        assert!(samples > 0 && samples < job.target);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(job.samples(), samples);
+        job.set_paused(false);
+        wait(&job);
+        assert_eq!(job.outcome(), Some(Outcome::Complete));
+        assert_eq!(job.take_final_image().unwrap().pixels, expected.pixels);
+        job.set_paused(true); // completed jobs cannot become paused
+        assert!(!job.is_paused());
+
+        let mut req = request();
+        req.samples = MAX_SAMPLES;
+        req.size = [24, 24];
+        let job = RenderJob::start(req, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while job.samples() == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        job.set_paused(true);
+        wait_paused(&job);
+        let samples = job.samples();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            job.samples(),
+            samples,
+            "paused accumulation must stay unchanged"
+        );
+        assert!(!job.finished());
+        job.set_paused(false);
+        while job.samples() == samples {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        job.set_paused(true);
+        wait_paused(&job);
+        job.cancel();
+        job.set_paused(true); // cancellation cannot be undone by a late pause
+        wait(&job);
+        assert_eq!(job.outcome(), Some(Outcome::Cancelled));
+        assert!(!job.is_paused());
+    }
+
+    #[test]
+    fn dropping_a_paused_job_wakes_its_worker() {
+        let mut req = request();
+        let pause = Arc::new(RenderPause::default());
+        *pause.paused.lock().unwrap() = true;
+        req.pause = Some(pause);
+        let job = RenderJob::start(req, None);
+        wait_paused(&job);
+        let state = job.state.clone();
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !state.finished.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*state.outcome.lock().unwrap(), Some(Outcome::Cancelled));
+    }
+
     #[test]
     fn render_progress_estimates_total_and_remaining_wall_time() {
         let progress = RenderProgress::new(25, 100, Duration::from_secs(30));
@@ -1695,6 +1878,7 @@ pub(crate) mod tests {
         let document = Document::sphere();
         let assets = SceneAssets::new(&document);
         Request {
+            pause: None,
             sampling: Sampling::default(),
             adaptive: None,
             gpu: None,
@@ -2226,6 +2410,9 @@ pub(crate) mod tests {
             width: 6,
             height: 6,
         });
+        let pause = Arc::new(RenderPause::default());
+        *pause.paused.lock().unwrap() = true;
+        request.pause = Some(pause);
         let job = RenderJob::start_deep(
             request,
             Context::default(),
@@ -2235,6 +2422,9 @@ pub(crate) mod tests {
                 merge_tolerance: 0.01,
             },
         );
+        wait_paused(&job);
+        assert!(!path.exists(), "paused export must not commit its output");
+        job.set_paused(false);
         wait(&job);
         assert_eq!(job.outcome(), Some(Outcome::Complete));
         assert_eq!(job.take_final_image().unwrap().size, [6, 6]);
@@ -2283,7 +2473,13 @@ pub(crate) mod tests {
         request.samples = 2;
         request.size = [12, 12];
         request.denoise.passes = true;
+        let pause = Arc::new(RenderPause::default());
+        *pause.paused.lock().unwrap() = true;
+        request.pause = Some(pause);
         let job = RenderJob::start_layered(request, Context::default(), path.clone());
+        wait_paused(&job);
+        assert!(!path.exists(), "paused export must not commit its output");
+        job.set_paused(false);
         wait(&job);
         assert_eq!(job.outcome(), Some(Outcome::Complete));
         assert_eq!(job.samples(), job.target);

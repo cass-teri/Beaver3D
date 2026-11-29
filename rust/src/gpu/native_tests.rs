@@ -140,6 +140,7 @@ fn native_cached_dxil_uses_the_hlsl_wgpu_generates() {
 fn request(document: Document) -> Request {
     let assets = SceneAssets::new(&document);
     Request {
+        pause: None,
         sampling: Default::default(),
         adaptive: None,
         gpu: None,

@@ -1445,7 +1445,7 @@ impl GpuContext {
         let worker = |initial_tile: usize, gpu: &Self| {
             let mut initial_tile = Some(initial_tile);
             let tiles = std::iter::from_fn(|| {
-                if failed.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                if failed.load(Ordering::Relaxed) || !request.checkpoint(cancel) {
                     return None;
                 }
                 let index = initial_tile
@@ -1488,7 +1488,7 @@ impl GpuContext {
                 result
             })?;
         }
-        if cancel.load(Ordering::Relaxed) {
+        if !request.checkpoint(cancel) {
             return Ok(None);
         }
         let output = output.into_inner().unwrap();
@@ -1509,7 +1509,7 @@ impl GpuContext {
     ) -> Result<(), String> {
         // Serialize compute jobs on the shared UI device; never wait on the UI thread.
         let _guard = loop {
-            if cancel.load(Ordering::Relaxed) {
+            if !request.checkpoint(cancel) {
                 return Ok(());
             }
             match self.serial.try_lock() {
@@ -1576,7 +1576,7 @@ impl GpuContext {
             .adaptive
             .map(|_| self.adaptive_pipeline(hardware, &layout))
             .transpose()?;
-        if cancel.load(Ordering::Relaxed) {
+        if !request.checkpoint(cancel) {
             return Ok(());
         }
         let halo = style_halo
@@ -1845,7 +1845,7 @@ impl GpuContext {
         {
             let count = format.words(image.texel_count());
             for start in (0..count).step_by(64 * 1024) {
-                if cancel.load(Ordering::Relaxed) {
+                if !request.checkpoint(cancel) {
                     return Ok(());
                 }
                 let words = format.pack(image, start..(start + 64 * 1024).min(count));
@@ -1876,7 +1876,7 @@ impl GpuContext {
             params.photon_state = [settings.count, 0, settings.depth, 0];
             let mut photons = Vec::new();
             for start in (0..settings.count).step_by(PHOTON_BATCH as usize) {
-                if cancel.load(Ordering::Relaxed) {
+                if !request.checkpoint(cancel) {
                     return Ok(());
                 }
                 let count = (settings.count - start).min(PHOTON_BATCH);
@@ -1954,7 +1954,7 @@ impl GpuContext {
                     let minimum = settings.minimum.max(2);
                     sample + batch >= minimum && (sample + batch - minimum).is_multiple_of(4)
                 });
-                if cancel.load(Ordering::Relaxed) {
+                if !request.checkpoint(cancel) {
                     return Ok(());
                 }
                 let mut params = parameters(
@@ -1981,7 +1981,7 @@ impl GpuContext {
                     // A slot cannot be overwritten until its earlier dispatch has
                     // completed. Keep three more submissions queued while waiting.
                     self.settle(IN_FLIGHT - 1)?;
-                    if cancel.load(Ordering::Relaxed) {
+                    if !request.checkpoint(cancel) {
                         return Ok(());
                     }
                     let dynamic_offset = next_slot as u64 * uniform_stride;
@@ -2021,7 +2021,7 @@ impl GpuContext {
                     })?;
                     let Some(pages) = &mut pages else { break index };
                     self.wait(index.clone())?;
-                    if cancel.load(Ordering::Relaxed) {
+                    if !request.checkpoint(cancel) {
                         return Ok(());
                     }
                     let fault_count = width * height;

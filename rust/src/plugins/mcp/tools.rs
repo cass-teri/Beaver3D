@@ -155,6 +155,18 @@ pub(crate) fn list() -> Value {
             "annotations": {"readOnlyHint": true},
         }),
         json!({
+            "name": "pause_render",
+            "description": "Pause the running final render after in-flight work finishes, preserving its accumulated samples and preview. Also applies to sequence and EXR renders. Use resume_render to continue.",
+            "inputSchema": schema(json!({}), &[]),
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "resume_render",
+            "description": "Resume a paused render from its accumulated samples.",
+            "inputSchema": schema(json!({}), &[]),
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
             "name": "cancel_render",
             "description": "Cancel the running render.",
             "inputSchema": schema(json!({}), &[]),

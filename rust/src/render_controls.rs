@@ -1102,6 +1102,7 @@ impl BeaverApp {
             samples
         };
         Request {
+            pause: None,
             sampling: self.sampling_settings(),
             adaptive: self.adaptive_settings(target),
             denoise: denoise::Settings {

@@ -117,7 +117,6 @@ struct LogEntry {
 struct ActiveRender {
     id: u64,
     started: Instant,
-    target_samples: u32,
     /// Last progress seen: samples and backend.
     progress: Option<(u32, String)>,
     finished: Option<Duration>,
@@ -327,6 +326,24 @@ impl McpServer {
             "set_material" => self.set_material(args, host),
             "render" => return self.start_render(call, host),
             "get_render" => return self.get_render(call, host),
+            "pause_render" | "resume_render" => {
+                if host
+                    .render_view()
+                    .is_some_and(|view| view.running.is_some())
+                {
+                    let paused = call.tool == "pause_render";
+                    host.pause_render(paused);
+                    let message = if paused {
+                        "Render pause requested. In-flight work will finish; accumulated samples are retained."
+                    } else {
+                        "Resuming the render from accumulated samples."
+                    };
+                    self.note(message, false);
+                    Ok(tools::text(message))
+                } else {
+                    Ok(tools::text("No render is running."))
+                }
+            }
             "cancel_render" => {
                 if host
                     .render_view()
@@ -861,7 +878,6 @@ impl McpServer {
         self.render = Some(ActiveRender {
             id,
             started: Instant::now(),
-            target_samples,
             progress: None,
             finished: None,
         });
@@ -879,6 +895,12 @@ impl McpServer {
             Ok(options) => options,
             Err(error) => return Some(tools::error(error)),
         };
+        if host
+            .render_view()
+            .is_some_and(|view| view.running.is_some() && view.paused)
+        {
+            return Some(self.progress_result(host, options));
+        }
         if host.render_view().is_none_or(|view| view.running.is_none()) {
             return Some(self.render_result(host, options));
         }
@@ -940,7 +962,9 @@ impl McpServer {
                 (Some(_), None) => Some(tools::error("The render request was not picked up.")),
                 (_, Some((_, Err(error)))) => Some(tools::error(error.clone())),
                 _ if view.running.is_none() => Some(self.render_result(host, wait.options)),
-                _ if now >= wait.deadline => Some(self.progress_result(host, wait.options)),
+                _ if view.paused || now >= wait.deadline => {
+                    Some(self.progress_result(host, wait.options))
+                }
                 _ => None,
             };
             match result {
@@ -956,18 +980,17 @@ impl McpServer {
         let view = host.render_view().expect("checked by the caller");
         let (samples, backend) = view.running.clone().unwrap_or_default();
         let ours = self.render.as_ref().filter(|r| r.finished.is_none());
-        let target = ours.map_or_else(
-            || {
-                host.settings()
-                    .map_or(64., |s| number_or(&s["pathTraceSamples"], 64.)) as u32
-            },
-            |r| r.target_samples,
-        );
+        let target = view.target_samples;
         let elapsed = ours
             .map(|r| format!(" after {:.0} s", r.started.elapsed().as_secs_f32()))
             .unwrap_or_default();
+        let state = if view.paused {
+            "Render paused (in-flight work may finish)"
+        } else {
+            "Still rendering"
+        };
         let mut content = vec![json!({"type": "text", "text": format!(
-            "Still rendering: {samples} of {target} samples{elapsed} on {backend}. Call get_render with wait_seconds to keep waiting, or cancel_render."
+            "{state}: {samples} of {target} samples{elapsed} on {backend}. Call get_render with wait_seconds to keep waiting, or pause_render, resume_render, or cancel_render."
         )})];
         if options.progress_image
             && let Some(image) = view.progress

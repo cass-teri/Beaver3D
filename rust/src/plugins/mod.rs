@@ -140,6 +140,8 @@ pub(crate) struct Studio<'a> {
 pub(crate) struct RenderView<'a> {
     /// Samples finished so far and the backend, while a render runs.
     pub(crate) running: Option<(u32, String)>,
+    pub(crate) paused: bool,
+    pub(crate) target_samples: u32,
     /// The last completed render, display-referred.
     pub(crate) image: Option<&'a egui::ColorImage>,
     /// Its coverage, when the background was transparent.
@@ -166,6 +168,7 @@ pub(crate) struct RenderRequest {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RenderCommand {
     Start(RenderRequest),
+    Pause(bool),
     Cancel,
 }
 
@@ -424,6 +427,10 @@ impl<'a> Host<'a> {
         }
         self.render = Some(RenderCommand::Start(request));
         Ok(())
+    }
+
+    pub(crate) fn pause_render(&mut self, paused: bool) {
+        self.render = Some(RenderCommand::Pause(paused));
     }
 
     /// Ask the app to cancel the running final render.

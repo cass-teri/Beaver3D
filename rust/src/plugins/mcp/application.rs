@@ -185,6 +185,8 @@ impl BeaverApp {
                 json!({
                     "samples": progress.samples,
                     "target": progress.target,
+                    "targetSamples": progress.target,
+                    "paused": job.is_paused(),
                     "progress": progress.fraction(),
                     "backend": job.backend(),
                     "elapsedSeconds": progress.elapsed.as_secs_f64(),

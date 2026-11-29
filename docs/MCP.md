@@ -28,7 +28,7 @@ not change it.
 | Materials | `get_material`, `set_material`: every rendered OpenPBR input. `material_properties` sets name/lightGroup/lightMask; `material_texture` loads, clears or configures embedded maps, channels, color spaces and UV placement. |
 | Color management | `display_transform`: aces, ocio, load_lut, clear_lut. These bake the display tables instead of requiring initialization in a panel. Inspect display/view/input choices in application state. |
 | Presets | `load_preset` merges a render-settings preset; `project` save_preset writes one. `studio_preset` lists/applies/captures/removes named lighting presets or loads/saves a full studio JSON file. |
-| Stills | `render`, `get_render`, `cancel_render`, `save_render`, `compare_to_reference`. Preview width/sample overrides apply to one render. |
+| Stills | `render`, `get_render`, `pause_render`, `resume_render`, `cancel_render`, `save_render`, `compare_to_reference`. Preview width/sample overrides apply to one render. |
 | Animation | `animation`: seek, play, pause, configure tracks/takes/range/repeat/speed/mute/solo, render_sequence into a new directory. |
 | Special exports | `render_export`: deep or layered EXR. `export_sequence`: start GIF/MP4 encoding or cancel it. These use the same renderer/encoder jobs as the panels. |
 | Send to ZBrush/Painter | `send_to_app`: zbrush, painter, cancel. Optional `models` (ids) and, for Painter, `new_project`. ZBrush SubTools update in place; Painter reloads the linked project's mesh or creates a new project, then transfers textures and OpenPBR materials into editable Beaver3D groups. Existing paint layers stay. Requires Painter 12.1+; maps on shader-only parameters are retained in labelled data channels and reported. Painter projects are never saved. Progress and the last result are in `get_application_state` status `send`. |
@@ -42,6 +42,17 @@ not change it.
 4. Call `render` with `width: 512, samples: 32, wait_seconds: 40`.
 5. Poll `get_render` if it is still working; use `compare_to_reference` to compare.
 6. Save the project using `project` with `action: "save"` and a new `.beaver` path.
+
+During a final render, the bottom status bar shows **Pause render** beside
+**Cancel render**. Pausing changes that button to **Resume render**.
+
+Use `pause_render` to suspend a final render without losing samples, then
+`resume_render` to continue. In-flight CPU passes, GPU batches, remote tiles or
+export operations finish before pausing at the next checkpoint. The preview stays
+visible, and cancellation also works while paused. `get_render` returns paused
+progress immediately; `get_application_state` status includes `paused` and
+`targetSamples`. A paused job still owns its scene snapshot and blocks scene edits.
+Pauses are kept in memory for the current app session.
 
 Imports, renders, animation evaluation and sequence encoding are asynchronous.
 Acceptance of a start command means the job started, not that its output is ready.
