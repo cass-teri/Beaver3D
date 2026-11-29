@@ -79,6 +79,7 @@ pub(crate) const CHANGING: &[&str] = &[
     "plugin",
     "studio_preset",
     "material_properties",
+    "send_to_app",
 ];
 
 pub(crate) fn list() -> Value {
@@ -306,6 +307,12 @@ fn application_tools() -> Vec<Value> {
                 "export",
             ],
             json!({"id":string(),"values":{"type":"object"},"model":integer(),"path":string()}),
+        ),
+        (
+            "send_to_app",
+            "Send models back to ZBrush through GoZ or to Substance 3D Painter, as File > Send to ZBrush/Painter does, without dialogs. models is a list of model ids from get_application_state models (default: all models for zbrush; for painter, the models of the first linked Painter project, else all). zbrush: models imported from ZBrush update their SubTools (only vertex positions are rewritten when the topology is unchanged, so ZBrush can keep subdivision levels); others become new SubTools and are linked to them; ZBrush is asked to load them. painter: models imported from one .spp replace that project's mesh, preserving its current editable layers, masks, generators and shader settings. Sending fails rather than remove a Texture Set. Linked returns transfer geometry only. new_project=true or unlinked models create a new Painter project from the mesh. Painter projects are never saved. Runs in the background: poll get_application_state status.send; cancel stops waiting and leaves the other app open.",
+            vec!["zbrush", "painter", "cancel"],
+            json!({"models":{"type":"array","items":{"type":"integer","minimum":0}},"new_project":{"type":"boolean","default":false}}),
         ),
         (
             "studio_preset",

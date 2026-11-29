@@ -165,6 +165,9 @@ impl BeaverApp {
                         if self.import_in_progress() && ui.button("Cancel import").clicked() {
                             self.cancel_import();
                         }
+                        if self.send.running() && ui.button("Cancel send").clicked() {
+                            self.cancel_send();
+                        }
                         if !self.import_in_progress()
                             && self.painter_retry.is_some()
                             && ui
@@ -251,6 +254,27 @@ impl BeaverApp {
             {
                 ui.close();
                 self.receive_latest_goz(append);
+            }
+        }
+        for target in [send::Target::ZBrush, send::Target::Painter] {
+            if controls::action(
+                ui,
+                self.send_available(),
+                if target == send::Target::ZBrush {
+                    controls::GOZ
+                } else {
+                    controls::MATERIAL
+                },
+                egui::Button::new(format!("Send to {}…", target.label())),
+            )
+            .on_hover_text(match target {
+                send::Target::ZBrush => "Send models to ZBrush with GoZ; SubTools from ZBrush update in place",
+                send::Target::Painter => "Reload the mesh of the Painter project the models came from, or start a new project",
+            })
+            .clicked()
+            {
+                ui.close();
+                self.open_send_dialog(target);
             }
         }
         self.recent_menu(ui, "Recent Scenes", RecentKind::Scene);

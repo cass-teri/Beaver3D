@@ -246,13 +246,22 @@ fn export_blend(
     }
 }
 
-fn painter() -> Result<PathBuf, String> {
+pub(crate) fn painter() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("BEAVER_PAINTER") {
         return Ok(path.into());
     }
     let mut candidates = vec![PathBuf::from(
         "/Applications/Adobe Substance 3D Painter/Adobe Substance 3D Painter.app/Contents/MacOS/Adobe Substance 3D Painter",
     )];
+    // The Adobe installer's default location on Windows.
+    for variable in ["ProgramW6432", "ProgramFiles"] {
+        if let Some(root) = std::env::var_os(variable) {
+            candidates.push(
+                PathBuf::from(root)
+                    .join("Adobe/Adobe Substance 3D Painter/Adobe Substance 3D Painter.exe"),
+            );
+        }
+    }
     for library in steam_libraries() {
         if let Ok(entries) = fs::read_dir(library.join("steamapps/common")) {
             for entry in entries.flatten() {
@@ -275,7 +284,14 @@ fn painter() -> Result<PathBuf, String> {
     })
 }
 
-fn painter_failure(directory: &Path, status: std::process::ExitStatus) -> String {
+/// A Painter bridge failure: the bridge's summary first, then the stage it
+/// reached, its exit status and the full detail for copying.
+pub(crate) fn painter_failure(
+    label: &str,
+    fallback: &str,
+    directory: &Path,
+    status: std::process::ExitStatus,
+) -> String {
     let log = fs::read_to_string(directory.join("painter.log")).unwrap_or_default();
     let failure = fs::read(directory.join("PainterFailure.json"))
         .ok()
@@ -285,7 +301,7 @@ fn painter_failure(directory: &Path, status: std::process::ExitStatus) -> String
         .and_then(|value| value["summary"].as_str())
         .filter(|line| !line.is_empty())
         .or_else(|| log.lines().rev().find(|line| !line.trim().is_empty()))
-        .unwrap_or("Painter did not produce a USD export");
+        .unwrap_or(fallback);
     let detail = failure
         .as_ref()
         .and_then(|value| value["detail"].as_str())
@@ -293,7 +309,7 @@ fn painter_failure(directory: &Path, status: std::process::ExitStatus) -> String
     let progress = fs::read(directory.join("PainterProgress.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let mut message = format!("Painter import failed: {summary}");
+    let mut message = format!("{label}: {summary}");
     if let Some(stage) = progress
         .as_ref()
         .and_then(|value| value["message"].as_str())
@@ -353,7 +369,12 @@ fn export_spp(
         }
         if let Some(status) = process.0.try_wait().map_err(|e| e.to_string())? {
             if !status.success() || !output.is_file() {
-                return Err(painter_failure(dir, status));
+                return Err(painter_failure(
+                    "Painter import failed",
+                    "Painter did not produce a USD export",
+                    dir,
+                    status,
+                ));
             }
             return Ok(());
         }

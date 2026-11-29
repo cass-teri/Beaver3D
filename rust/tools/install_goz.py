@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Stage or install the incoming-only ZBrush bridge without altering other GoZ apps."""
+"""Stage or install Beaver3D's ZBrush GoZ entry without altering other GoZ apps.
+
+ZBrush sends SubTools to Beaver3D through this entry. Beaver3D sends models
+back with File > Send to ZBrush; the IMPORT flags mirror the EXPORT flags so
+ZBrush reads returned meshes in the layout it wrote them in."""
 import argparse
 import os
 from pathlib import Path
@@ -28,6 +32,9 @@ EXPORT_FLIP_Y = FALSE
 EXPORT_FLIP_Z = FALSE
 EXPORT_SWITCH_YZ = FALSE
 EXPORT_FLIP_NORMALS = FALSE
+IMPORT_FLIP_X = FALSE
+IMPORT_FLIP_Y = FALSE
+IMPORT_FLIP_Z = FALSE
 '''
 (staging / 'GoZ_Info.txt').write_text(info)
 (staging / 'GoZ_Config.txt').write_text('PATH = "' + str(app) + '"\n')
@@ -53,7 +60,8 @@ if args.install:
         temporary = target / (source.name + '.tmp')
         shutil.copy2(source, temporary)
         os.replace(temporary, target / source.name)
-    print('Installed incoming GoZ bridge:', target)
+    print('Installed GoZ bridge:', target)
 else:
-    print('Staged incoming GoZ bridge:', staging)
+    print('Staged GoZ bridge:', staging)
 print('Restart ZBrush, select Beaver3D using the R button beside GoZ, then use GoZ / All / Visible.')
+print('Send models back from Beaver3D with File > Send to ZBrush.')

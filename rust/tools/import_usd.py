@@ -41,6 +41,16 @@ def matrix(m): return [float(m[r][c]) for r in range(4) for c in range(4)]
 from usd_geometry_utils import triangulate
 from usd_subdivision import subdivision_levels
 
+def linked_material(material,value):
+    """Painter imports name each surface after its Texture Set and keep the
+    project link Beaver uses to send the mesh back (see painter_usd.py)."""
+    prim=material.GetPrim()
+    texture_set=prim.GetCustomDataByKey('beaver:painterTextureSet')
+    if texture_set:value['name']=str(texture_set);value['beaverPainterTextureSet']=str(texture_set)
+    source=prim.GetCustomDataByKey('beaver:painterSource')
+    if source:value['beaverPainterSource']=str(source)
+    return value
+
 class Importer:
     def __init__(self, source, output, options):
         self.started=time.perf_counter();self.timings={}
@@ -210,7 +220,7 @@ class Importer:
                 computed=material.ComputeSurfaceSource(context)
                 if computed and computed[0]:
                     self.discover_uvs(computed[0]);break
-            index=self.add_material({'version':'1.1.2','name':str(material.GetPrim().GetName()),'inputs':{},'usdPath':path},path)
+            index=self.add_material(linked_material(material,{'version':'1.1.2','name':str(material.GetPrim().GetName()),'inputs':{},'usdPath':path}),path)
             self.pending_materials.append((index,material));return index
         return self.add_material(self.build_material(material),path)
 
@@ -242,7 +252,7 @@ class Importer:
         for context in ('mtlx','','universalRenderContext'):
             computed=material.ComputeSurfaceSource(context)
             if computed and computed[0]: shader=computed[0];render_context=context;break
-        value={'version':'1.1.2','name':str(material.GetPrim().GetName()),'inputs':{},'usdPath':path}
+        value=linked_material(material,{'version':'1.1.2','name':str(material.GetPrim().GetName()),'inputs':{},'usdPath':path})
         if shader:
             sid=str(shader.GetIdAttr().Get() or '')
             self.material_color_space='ACEScg' if 'openpbr' in sid.lower() or 'open_pbr' in sid.lower() else 'lin_rec709'

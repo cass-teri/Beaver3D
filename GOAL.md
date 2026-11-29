@@ -98,6 +98,19 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [x] Keep the FBX 6-and-older re-export error.
   - [x] Pass 198 regression tests (18 environment-dependent tests skipped) and build the Windows release application in `rust/target/fbx-animation/release/`; the running app locks the usual release executable.
 
+## ZBrush and Painter round trips
+
+- [ ] Send edited scenes back to ZBrush and Substance 3D Painter.
+  - [x] ZBrush: write GoZ files the reader accepts, restoring quads, UVs, PolyPaint and PolyGroups; rewrite only vertex positions of unchanged SubTools; list them in `GoZ_ObjectList.txt`, run `GoZBrushFromApp`, and link new SubTools to their models.
+  - [x] Painter: tag imported surfaces with their Texture Set and `.spp` (kept through USD reevaluation); export the chosen models as an OBJ; reload the linked project's mesh with strokes preserved, refusing to drop Texture Sets, or create a new project; never save Painter projects.
+  - [x] Add **File → Send to ZBrush…/Send to Painter…** with model choice, background progress and cancel, and the MCP `send_to_app` tool.
+  - [x] Pass 13 new Rust tests and 6 new Python tests on Linux, plus the existing GoZ, MCP, Painter bridge and USD importer suites, and build the Linux release.
+  - [x] Build the Windows release in `rust/target/openai-mcp` and refresh the stable MCP bridge. The normal release output remains blocked by an executable lock.
+  - [x] Fix Painter's UV-tile rejection of the OpenPBR playground's ice cubes: snap exported UVs within 0.000001 of integer tile edges, preserving scene UVs and real crossings. Pass 15 send regressions and five Python bridge tests; checking all 4,393,566 faces of the original hand-off with the correction leaves zero tile crossings. A live Painter retry still needs the rebuilt app relaunched.
+  - [ ] Transfer textures and OpenPBR materials alongside the Painter mesh.
+  - [ ] Validate with ZBrush on Windows and macOS: SubTool orientation and UV direction, in-place updates keeping subdivision levels, and new SubTools.
+  - [ ] Validate with Painter: reloading a real project's mesh after moves and retopology, the Texture Set check, and new projects with UDIMs and without UVs.
+
 ## Renderer scope
 
 - [x] Assemble rendered image sequences into GIF and movies.

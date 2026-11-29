@@ -31,6 +31,7 @@ not change it.
 | Stills | `render`, `get_render`, `cancel_render`, `save_render`, `compare_to_reference`. Preview width/sample overrides apply to one render. |
 | Animation | `animation`: seek, play, pause, configure tracks/takes/range/repeat/speed/mute/solo, render_sequence into a new directory. |
 | Special exports | `render_export`: deep or layered EXR. `export_sequence`: start GIF/MP4 encoding or cancel it. These use the same renderer/encoder jobs as the panels. |
+| Send to ZBrush/Painter | `send_to_app`: zbrush, painter, cancel. Optional `models` (ids) and, for Painter, `new_project`. ZBrush SubTools update in place; Painter reloads the linked project mesh or creates a new project. Existing paint layers stay. Painter projects are never saved. Progress and the last result are in `get_application_state` status `send`. |
 | Plugins | `plugin`: enable, disable, configure. Auto Retopology (`auto_retopology`) also supports start, cancel, revert and export to OBJ. Application state reports settings and job progress. MCP cannot disable or reconfigure its own access control. |
 
 ## Workflow example

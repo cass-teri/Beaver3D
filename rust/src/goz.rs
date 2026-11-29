@@ -1,4 +1,5 @@
-//! Incoming ZBrush SubTools and shared GoZ object lists.
+//! ZBrush GoZ meshes: incoming SubTools, shared object lists, and the files
+//! Beaver writes when sending models back (see `crate::send::zbrush`).
 use super::*;
 use base64::Engine;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -12,9 +13,11 @@ pub(crate) fn is_mesh(path: &Path) -> bool {
 const OBJECT_LIST: &str = "/Users/Shared/Pixologic/GoZBrush/GoZ_ObjectList.txt";
 
 #[derive(Clone, Copy)]
-struct Block<'a> {
-    count: usize,
-    data: &'a [u8],
+pub(crate) struct Block<'a> {
+    pub(crate) count: usize,
+    /// Where the payload starts in the file.
+    pub(crate) offset: usize,
+    pub(crate) data: &'a [u8],
 }
 
 fn uint(bytes: &[u8], offset: usize) -> u32 {
@@ -29,7 +32,7 @@ fn string(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes.split(|byte| *byte == 0).next().unwrap_or_default()).into()
 }
 
-fn blocks(data: &[u8]) -> Result<HashMap<u32, Block<'_>>, String> {
+pub(crate) fn blocks(data: &[u8]) -> Result<HashMap<u32, Block<'_>>, String> {
     if !data.starts_with(b"GoZb") {
         return Err("Expected a binary GoZ mesh".into());
     }
@@ -46,6 +49,7 @@ fn blocks(data: &[u8]) -> Result<HashMap<u32, Block<'_>>, String> {
         }
         let block = Block {
             count: uint(data, offset + 8) as usize,
+            offset: offset + 16,
             data: &data[offset + 16..offset + size],
         };
         if blocks.insert(tag, block).is_some() {
@@ -87,12 +91,28 @@ fn texture(path: &Path, block: Block<'_>, flip: bool, linear: bool) -> Result<Va
     }}))
 }
 
+/// A GoZ mesh as Beaver reads it, with what an in-place update needs.
+pub(crate) struct Parsed {
+    pub(crate) document: Document,
+    pub(crate) warnings: Vec<String>,
+    /// File vertex index of each corner of each document triangle.
+    pub(crate) corners: Vec<[usize; 3]>,
+    /// The 5001 block: axis, winding and UV flips applied while reading.
+    pub(crate) flags: u32,
+}
+
 fn read(path: &Path) -> Result<(Document, Vec<String>), String> {
+    let data = fs::read(path).map_err(|error| error.to_string())?;
+    parse(path, &data, true).map(|parsed| (parsed.document, parsed.warnings))
+}
+
+/// Read a GoZ mesh. Without `textures`, colour and normal maps are not loaded
+/// (only geometry and PolyGroups are needed to compare topology).
+pub(crate) fn parse(path: &Path, data: &[u8], textures: bool) -> Result<Parsed, String> {
     let source = path
         .to_str()
         .ok_or("GoZ requires paths representable as UTF-8")?;
-    let data = fs::read(path).map_err(|error| error.to_string())?;
-    let blocks = blocks(&data)?;
+    let blocks = blocks(data)?;
     let points = blocks
         .get(&10001)
         .filter(|b| (1..=5_000_000).contains(&b.count) && b.data.len() == b.count * 12)
@@ -173,6 +193,9 @@ fn read(path: &Path) -> Result<(Document, Vec<String>), String> {
         (45001, "base_color", false),
         (50001, "geometry_normal", true),
     ] {
+        if !textures {
+            continue;
+        }
         if let Some(block) = blocks.get(&tag) {
             if uv.is_none() {
                 warnings.push("Texture maps require UVs".into());
@@ -260,6 +283,7 @@ fn read(path: &Path) -> Result<(Document, Vec<String>), String> {
             ));
         }
     }
+    let corners = triangles.iter().map(|(indices, _)| *indices).collect();
     let triangles = triangles
         .into_iter()
         .map(|(indices, mut triangle)| {
@@ -287,7 +311,171 @@ fn read(path: &Path) -> Result<(Document, Vec<String>), String> {
         rebuilt: Vec::new(),
     };
     document.validate()?;
-    Ok((document, warnings))
+    Ok(Parsed {
+        document,
+        warnings,
+        corners,
+        flags,
+    })
+}
+
+/// File coordinates for a scene point: the inverse of the axis handling in
+/// [`parse`] for the same `flags`.
+fn file_point(point: V3, flags: u32) -> V3 {
+    let mut point = point;
+    if flags & 8 != 0 {
+        point.swap(1, 2);
+    }
+    std::array::from_fn(|axis| point[axis] * if flags & (1 << axis) == 0 { 1. } else { -1. })
+}
+
+/// File texture coordinates for a scene UV, the inverse of [`parse`].
+fn file_uv(uv: [f32; 2], flags: u32) -> [f32; 2] {
+    [
+        if flags & 512 != 0 { 1. - uv[0] } else { uv[0] },
+        if flags & 1024 != 0 { 1. - uv[1] } else { uv[1] },
+    ]
+}
+
+/// Flags Beaver can write back: axis flips, Y/Z switch, winding and UV flips.
+/// Texture-map flips do not apply because outgoing files carry no maps.
+pub(crate) const WRITABLE_FLAGS: u32 = 1 | 2 | 4 | 8 | 256 | 512 | 1024;
+
+/// The PolyGroup a material slot was imported from ("Name / PolyGroup 12").
+pub(crate) fn imported_polygroup(material: &Value) -> Option<u16> {
+    material["name"]
+        .as_str()?
+        .rsplit_once(" / PolyGroup ")?
+        .1
+        .parse()
+        .ok()
+}
+
+fn block(out: &mut Vec<u8>, tag: u32, count: usize, payload: &[u8]) {
+    for value in [tag, payload.len() as u32 + 16, count as u32, 0] {
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(payload);
+}
+
+/// A binary GoZ mesh for `mesh` (scene-space positions), laid out so that
+/// [`parse`] with the same `flags` reads it back. `groups` gives the PolyGroup
+/// of each material slot that polygons refer to.
+pub(crate) fn encode(name: &str, mesh: &rebuilt::Mesh, groups: &[u16], flags: u32) -> Vec<u8> {
+    let flags = flags & WRITABLE_FLAGS;
+    let mut out = Vec::with_capacity(64 + mesh.positions.len() * 16 + mesh.polygons.len() * 52);
+    out.extend_from_slice(b"GoZb 1.0 ZBrush GoZ Binary......");
+    block(&mut out, 1, 1, format!("GoZMesh_{name}").as_bytes());
+    block(&mut out, 5001, 1, &flags.to_le_bytes());
+    let points: Vec<u8> = mesh
+        .positions
+        .iter()
+        .flat_map(|&p| file_point(p, flags))
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    block(&mut out, 10001, mesh.positions.len(), &points);
+    // The reader reverses each face when the winding flag is set.
+    let order = |polygon: &rebuilt::Polygon| -> [usize; 4] {
+        let sides = polygon.sides as usize;
+        std::array::from_fn(|i| {
+            if i >= sides {
+                i
+            } else if flags & 256 != 0 {
+                sides - 1 - i
+            } else {
+                i
+            }
+        })
+    };
+    let mut faces = Vec::with_capacity(mesh.polygons.len() * 16);
+    let mut uvs = Vec::with_capacity(mesh.polygons.len() * 32);
+    let mut textured = false;
+    for polygon in &mesh.polygons {
+        for i in order(polygon) {
+            let (vertex, uv) = if i < polygon.sides as usize {
+                let uv = polygon.corners[i].uv;
+                textured |= uv != [0.; 2];
+                (polygon.vertices[i], file_uv(uv, flags))
+            } else {
+                (u32::MAX, [0., 1.])
+            };
+            faces.extend(vertex.to_le_bytes());
+            uvs.extend(uv.into_iter().flat_map(f32::to_le_bytes));
+        }
+    }
+    block(&mut out, 20001, mesh.polygons.len(), &faces);
+    if textured {
+        block(&mut out, 25001, mesh.polygons.len(), &uvs);
+    }
+    let mut colors = vec![None; mesh.positions.len()];
+    for polygon in &mesh.polygons {
+        for (corner, &vertex) in polygon.corners.iter().zip(polygon.vertices()) {
+            if let Some(color) = corner.color {
+                colors[vertex as usize].get_or_insert(color & 0xffffff);
+            }
+        }
+    }
+    if colors.iter().any(Option::is_some) {
+        let paint: Vec<u8> = colors
+            .iter()
+            .flat_map(|color| color.unwrap_or(0xffffff).to_le_bytes())
+            .collect();
+        block(&mut out, 35001, colors.len(), &paint);
+    }
+    let polygroups: Vec<u8> = mesh
+        .polygons
+        .iter()
+        .flat_map(|polygon| {
+            groups
+                .get(polygon.material)
+                .copied()
+                .unwrap_or(0)
+                .to_le_bytes()
+        })
+        .collect();
+    block(&mut out, 40001, mesh.polygons.len(), &polygroups);
+    out.extend([0; 16]);
+    out
+}
+
+/// The GoZ file `data` with new vertex positions, when `triangles` (in
+/// document order, with slots relative to the model) still have the file's
+/// topology: the same triangles, PolyGroups and UVs. Every other block,
+/// including masks, creases and map references, is kept byte for byte, so
+/// ZBrush can update the SubTool without losing its subdivision levels.
+/// `None` when the topology changed.
+pub(crate) fn with_positions(
+    path: &Path,
+    data: &[u8],
+    triangles: &[Triangle],
+) -> Result<Option<Vec<u8>>, String> {
+    let parsed = parse(path, data, false)?;
+    let source = &parsed.document.triangles;
+    let uv_bits = |t: &Triangle| t.uv.map(|uv| uv.map(f32::to_bits));
+    if source.len() != triangles.len()
+        || source
+            .iter()
+            .zip(triangles)
+            .any(|(a, b)| a.material != b.material || uv_bits(a) != uv_bits(b))
+    {
+        return Ok(None);
+    }
+    let points = blocks(data)?[&10001];
+    let mut bytes = data.to_vec();
+    let mut written = vec![false; points.count];
+    for (corners, triangle) in parsed.corners.iter().zip(triangles) {
+        for (corner, &vertex) in corners.iter().enumerate() {
+            if std::mem::replace(&mut written[vertex], true) {
+                continue;
+            }
+            let point = file_point(triangle.positions[corner], parsed.flags);
+            for (axis, value) in point.into_iter().enumerate() {
+                let at = points.offset + vertex * 12 + axis * 4;
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    Ok(Some(bytes))
 }
 
 pub(crate) fn object_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
@@ -500,7 +688,7 @@ impl BeaverApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn block(result: &mut Vec<u8>, tag: u32, count: u32, payload: &[u8]) {
@@ -510,7 +698,7 @@ mod tests {
         result.extend(payload);
     }
 
-    fn quad() -> Vec<u8> {
+    pub(crate) fn quad() -> Vec<u8> {
         let mut data = vec![0; 32];
         data[..4].copy_from_slice(b"GoZb");
         let points = [0f32, 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0.];

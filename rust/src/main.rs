@@ -36,6 +36,7 @@ mod process;
 mod rebuilt;
 mod render_controls;
 mod render_job;
+mod send;
 mod sequence_export;
 mod settings_search;
 mod shader_presets;
@@ -83,6 +84,7 @@ struct BeaverApp {
     local_import: Option<append::LocalImport>,
     append_import: bool,
     painter_retry: Option<(PathBuf, bool)>,
+    send: send::State,
     usd_request: Value,
     preferences: preferences::Preferences,
     lighting_preset_name: String,
@@ -188,6 +190,7 @@ impl BeaverApp {
             local_import: None,
             append_import: false,
             painter_retry: None,
+            send: Default::default(),
             usd_request: json!({}),
             render_devices: cc
                 .wgpu_render_state
@@ -724,6 +727,7 @@ impl BeaverApp {
 impl eframe::App for BeaverApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_local_import(ctx);
+        self.poll_send(ctx);
         #[cfg(target_os = "macos")]
         if let Some(path) = macos_open::take_project() {
             self.import(path);
@@ -935,6 +939,7 @@ impl eframe::App for BeaverApp {
         }
         self.file_drop_position = texture_editor::file_drop_position(ctx, frame);
         self.workspace_chrome(ctx);
+        self.send_dialog(ctx);
         let (dropped, append_drop) =
             ctx.input_mut(|i| (std::mem::take(&mut i.raw.dropped_files), i.modifiers.shift));
         let goz: Vec<_> = dropped

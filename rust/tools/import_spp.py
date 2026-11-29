@@ -60,13 +60,18 @@ def connected():
         connection.close()
 
 
-def select_project(source, directory):
+def select_project(source, directory, retry=None):
+    """Make `source` Painter's open project. Another open project is closed only
+    when Painter reports it saved; `retry` ends the messages that ask the user
+    to save first."""
+    retry = retry or f'retry importing {source.name}'
     progress(directory, 'Opening the Painter project…')
     state = remote(f"""
 import pathlib
 import substance_painter.project as project
 
 requested = pathlib.Path({str(source)!r})
+retry = {retry!r}
 if not requested.is_file():
     raise RuntimeError(f"Painter project file not found: {{requested}}")
 
@@ -85,9 +90,9 @@ if project.is_open():
         # execution so no user action can intervene between the check and close.
         needs_saving = getattr(project, 'needs_saving', None)
         if not current or not current.is_file() or needs_saving is None:
-            raise RuntimeError(f"Save and close {{label}} in Painter, then retry importing {{requested.name}}.")
+            raise RuntimeError(f"Save and close {{label}} in Painter, then {{retry}}.")
         if needs_saving():
-            raise RuntimeError(f"{{label}} has unsaved changes in Painter. Save it, then retry importing {{requested.name}}.")
+            raise RuntimeError(f"{{label}} has unsaved changes in Painter. Save it, then {{retry}}.")
         project.close()
         result = 'switching'
 """, directory, timeout=120)
@@ -105,7 +110,9 @@ if project.is_open():
            f'project.open({str(source)!r})\nresult = True', directory, timeout=120)
 
 
-def export_project(source, directory, executable):
+def start_painter(directory, executable, action='Import scene'):
+    """Connect to Painter's scripting service, launching Painter if needed.
+    `action` names the Beaver command to retry in the startup failure message."""
     if not connected():
         progress(directory, "Starting Painter scripting service…")
         # Keep Painter running after import; never terminate the user's application.
@@ -119,8 +126,12 @@ def export_project(source, directory, executable):
             # Steam/macOS launchers may exit before the actual application is ready.
             # A launcher exit is not evidence that the scripting service failed.
             if time.monotonic() > deadline:
-                raise RuntimeError('Painter scripting is unavailable. If Painter is already open, save your work and quit Painter, then retry Import scene in Beaver; Beaver will launch it with scripting enabled. Check Painter for startup or licensing dialogs.')
+                raise RuntimeError(f'Painter scripting is unavailable. If Painter is already open, save your work and quit Painter, then retry {action} in Beaver; Beaver will launch it with scripting enabled. Check Painter for startup or licensing dialogs.')
             time.sleep(.5)
+
+
+def export_project(source, directory, executable):
+    start_painter(directory, executable)
     select_project(source, directory)
     progress(directory, 'Waiting for Painter to finish loading the project…')
     deadline = time.monotonic() + 300
@@ -140,11 +151,12 @@ def main():
     parser.add_argument('--painter', required=True)
     args = parser.parse_args()
     output = pathlib.Path(args.output)
+    source = pathlib.Path(args.input).resolve()
     try:
-        export_project(pathlib.Path(args.input).resolve(), output.parent, args.painter)
+        export_project(source, output.parent, args.painter)
         progress(output.parent, 'Converting Painter mesh and material bindings…')
         from painter_usd import convert
-        convert(output.parent, output)
+        convert(output.parent, output, source)
     except Exception as error:
         detail = traceback.format_exc().strip()
         lines = str(error).strip().splitlines()

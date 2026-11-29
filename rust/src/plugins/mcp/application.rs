@@ -30,6 +30,7 @@ pub(super) fn is_tool(name: &str) -> bool {
             | "render_export"
             | "plugin"
             | "studio_preset"
+            | "send_to_app"
     )
 }
 
@@ -130,7 +131,7 @@ impl BeaverApp {
         if self.import_in_progress() && !(tool == "project" && action == "cancel_import") {
             return Err("A scene import is running. Poll get_application_state or use project cancel_import.".into());
         }
-        if self.output_job.is_some() && !matches!(tool, "export_sequence") {
+        if self.output_job.is_some() && !matches!(tool, "export_sequence" | "send_to_app") {
             return Err(
                 "A render is running. Wait for it or use cancel_render before editing the scene."
                     .into(),
@@ -150,6 +151,7 @@ impl BeaverApp {
             "render_export" => self.mcp_render_export(action, args, ctx),
             "plugin" => self.mcp_plugin(action, args, ctx),
             "studio_preset" => self.mcp_studio_preset(action, args),
+            "send_to_app" => self.mcp_send(action, args),
             _ => Err(format!("Unknown application tool {tool}.")),
         }
     }
@@ -190,7 +192,7 @@ impl BeaverApp {
                     "remainingSeconds": progress.remaining.map(|t| t.as_secs_f64()),
                 })
             });
-            out["status"] = json!({"message":self.status,"importing":self.import_in_progress(),"importProgress":import_progress,"rendering":rendering,"gpuShaders":crate::gpu::shader_status().map(|s| s.summary),"unsaved":self.unsaved,"projectPath":self.project_path,"warnings":self.assets.warnings,"deepAvailable":self.deep_render_available(),"layeredAvailable":self.layered_render_available()});
+            out["status"] = json!({"message":self.status,"send":self.send.mcp_state(),"importing":self.import_in_progress(),"importProgress":import_progress,"rendering":rendering,"gpuShaders":crate::gpu::shader_status().map(|s| s.summary),"unsaved":self.unsaved,"projectPath":self.project_path,"warnings":self.assets.warnings,"deepAvailable":self.deep_render_available(),"layeredAvailable":self.layered_render_available()});
             out["devices"] = json!(
                 self.render_devices
                     .iter()
@@ -251,6 +253,49 @@ impl BeaverApp {
             out["plugins"] = self.plugins.mcp_state();
         }
         Ok(out)
+    }
+
+    fn mcp_send(&mut self, action: &str, args: &Value) -> Result<Value, String> {
+        use crate::send::Target;
+        let target = match action {
+            "zbrush" => Target::ZBrush,
+            "painter" => Target::Painter,
+            "cancel" => {
+                if !self.send.running() {
+                    return Ok(json!({"message":"No send is running."}));
+                }
+                self.cancel_send();
+                return Ok(json!({"message":self.status}));
+            }
+            _ => return Err("Unknown send_to_app action.".into()),
+        };
+        let models = match args.get("models") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_array()
+                    .ok_or("models must be an array of model ids.")?
+                    .iter()
+                    .map(|id| id.as_u64().ok_or("models must be an array of model ids."))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        };
+        if let Some(ids) = &models {
+            let known = models::all(&self.doc);
+            if let Some(id) = ids.iter().find(|id| !known.iter().any(|m| m.id == **id)) {
+                return Err(format!(
+                    "Model {id} not found; see get_application_state models."
+                ));
+            }
+        }
+        let plan = self.start_send(target, models, boolean(args, "new_project", false)?)?;
+        Ok(json!({
+            "state":"sending",
+            "target":target.label(),
+            "models":plan.ids,
+            "summary":plan.summary,
+            "message":self.status,
+        }))
     }
 
     fn mcp_project(&mut self, action: &str, args: &Value) -> Result<Value, String> {

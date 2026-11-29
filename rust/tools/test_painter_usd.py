@@ -26,6 +26,25 @@ class PainterTests(unittest.TestCase):
             self.assertTrue(any(m['inputs'].get('base_color', {}).get('texture', {}).get('data') for m in header['materials']))
             self.assertTrue((snapshot / 'Source.usdz').is_file())
 
+    def test_materials_keep_their_texture_set_and_project_through_reload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            self.fixture(directory)
+            output = directory / 'scene.usdc'
+            source = directory / 'Hero.spp'
+            convert(directory, output, source)
+            snapshot = directory / 'snapshot'
+            Importer(output, snapshot, {}).run()
+            # Reevaluating a saved project imports its packaged USD snapshot.
+            reloaded = directory / 'reloaded'
+            Importer(snapshot / 'Source.usdz', reloaded, {}).run()
+            for folder in (snapshot, reloaded):
+                header = json.loads((folder / 'Import.json').read_text())
+                material = next(m for m in header['materials'] if 'beaverPainterTextureSet' in m)
+                self.assertEqual(material['name'], 'Painted body')
+                self.assertEqual(material['beaverPainterTextureSet'], 'Painted body')
+                self.assertEqual(material['beaverPainterSource'], str(source))
+
     def test_missing_material_fails_clearly(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp)

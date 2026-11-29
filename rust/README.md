@@ -255,12 +255,33 @@ cache retains the scene snapshot and render tiles until you remove them.
 Use **File → Import GoZ SubTools** or drop one or more `.GoZ` files. Imported
 SubTools keep their PolyGroups, face-corner UVs, PolyPaint, and supported color
 and normal maps. Later transfers replace matching source paths while preserving
-the other SubTools and the studio rig. The bridge receives geometry from ZBrush.
+the other SubTools and the studio rig.
 
 On macOS, build the app and run
 `python3 rust/tools/install_goz.py --install` to register it with an initialized
 ZBrush installation. Restart ZBrush and select Beaver3D from the GoZ application
 list. **File → Import latest GoZ** and **Append latest GoZ** read the shared transfer list.
+
+**File → Send to ZBrush…** sends models back on Windows and macOS. Choose the
+models in the dialog. Each becomes a GoZ file in ZBrush's shared
+`GoZProjects/Default` folder (under `%PUBLIC%\Pixologic` on Windows and
+`/Users/Shared/Pixologic` on macOS), and Beaver runs `GoZBrushFromApp` so ZBrush
+loads them. Use GoZ once in ZBrush first so these folders exist.
+
+- A model imported from ZBrush rewrites the file it came from, so ZBrush updates
+  that SubTool. If its triangles, PolyGroups and UVs are unchanged, as after
+  moving, rotating or scaling it, only the vertex positions are rewritten and the
+  rest of the file is kept, so ZBrush can keep its subdivision levels, masks and
+  creases.
+- Changed topology, such as an Auto Retopology rebuild, replaces the SubTool's
+  mesh. Quads from the source or the rebuild are kept, with UVs, PolyPaint and one
+  PolyGroup per material slot (imported PolyGroup numbers are reused).
+- Other models become new SubTools. Beaver links them to their new files, so the
+  next send updates the same SubTools and ZBrush's reply replaces them in place.
+  As with any GoZ link, that reply replaces the model's materials with PolyGroups.
+- Lights and image layers are not sent. Positions are sent as they appear in
+  Beaver, in scene units; new SubTools use the axis layout of a ZBrush SubTool in
+  the same send.
 
 SpaceMouse uses Fermium-Ooze's camera-local free-flight directions on Windows
 and macOS: slide the cap to strafe, lift/lower to move along the camera's up
@@ -777,8 +798,8 @@ constraint motion end to end.
 ### Substance Painter projects
 
 Import scene accepts `.spp` files through an installed, licensed Substance 3D
-Painter. macOS Adobe and Steam installations are detected automatically; set
-`BEAVER_PAINTER` to the executable for other locations. The bundled OpenUSD
+Painter. macOS Adobe, Windows Adobe (`Program Files\Adobe`) and Steam installations
+are detected automatically; set `BEAVER_PAINTER` to the executable for other locations. The bundled OpenUSD
 runtime performs conversion; Blender is not required for this importer.
 
 Beaver connects to Painter at `localhost:60041`, supporting IPv4 and IPv6 loopback
@@ -801,12 +822,35 @@ displacement and additional shader channels are not imported. Renamed Texture Se
 layouts or unmatched mesh/material names fail instead of silently assigning
 textures to the wrong surface.
 
-Imported textures and a USD snapshot are retained in saved Beaver projects.
+Imported surfaces are named after their Texture Sets and remember the `.spp`
+they came from, so edited geometry can be sent back. Imported textures and a USD
+snapshot are retained in saved Beaver projects.
 The `.spp` is unchanged; reimport to refresh from Painter. Cancelling stops
 Beaver's bridge and leaves Painter open; an export already executing in Painter
 may finish there.
 
-Tests: run `rust/tools/test_painter_usd.py` with the OpenUSD runtime Python.
+**File → Send to Painter…** sends models back to Painter:
+
+- When every chosen model came from one `.spp`, Beaver writes them as an OBJ and
+  Painter replaces that project's mesh, as **Edit → Project configuration** does.
+  Layers and strokes stay, Texture Sets are matched to the surfaces' Texture Set
+  names, and new surfaces get Texture Sets of their own. If the new mesh would
+  remove an existing Texture Set, Beaver stops instead: include the models that
+  use it, or choose **Create a new Painter project instead**.
+- Models that came from no Painter project, or that option, create a new project
+  with OpenGL normals. UVs past the first tile use the UV Tiles workflow; Painter
+  unwraps surfaces without UVs on releases that support automatic unwrapping.
+- Painter's open project is switched or closed only when it has no unsaved
+  changes. Unsaved edits in the target project itself are kept. Beaver never saves
+  the Painter project; review the result and save it in Painter.
+- Geometry, UVs, normals and surface assignments are sent, including moves and retopology.
+- Each OBJ and its maps stay in a separate hand-off folder in Beaver3D's local cache (`%LOCALAPPDATA%\Beaver3D\Painter` on
+  Windows, `~/Library/Caches/Beaver3D/Painter` on macOS) because Painter remembers
+  it as the project mesh. Scenes imported from Painter before this change need one
+  reimport of the `.spp` to link their surfaces; until then they create a new project.
+
+Tests: run `rust/tools/test_painter_usd.py` and `rust/tools/test_painter_send.py`
+with the OpenUSD runtime Python.
 With Painter scripting enabled and a sample available, set `BEAVER_TEST_SPP`
 and run `cargo test --manifest-path rust/Cargo.toml painter_import_retains --
 --ignored --nocapture` for mesh/texture import and project save/source reload.

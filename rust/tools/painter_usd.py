@@ -48,7 +48,10 @@ def read_obj(path):
     return points, uvs, normals, groups
 
 
-def convert(directory, output):
+def convert(directory, output, source=None):
+    """Write the Painter export in `directory` as USD. `source` is the .spp it
+    came from; each material records it with its Texture Set name so Beaver
+    can send an edited mesh back to the same project."""
     progress(directory, 'Reading exported Painter mesh…')
     manifest = json.loads((directory / 'Painter.json').read_text())
     points, uvs, normals, groups = read_obj(directory / 'Painter.obj')
@@ -80,6 +83,9 @@ def convert(directory, output):
             mesh.CreateNormalsAttr([normals[c[2]] for c in corners])
             mesh.SetNormalsInterpolation('faceVarying')
         material = UsdShade.Material.Define(stage, base + '/Material')
+        material.GetPrim().SetCustomDataByKey('beaver:painterTextureSet', name)
+        if source:
+            material.GetPrim().SetCustomDataByKey('beaver:painterSource', str(source))
         shader = UsdShade.Shader.Define(stage, base + '/Material/Surface')
         shader.CreateIdAttr('UsdPreviewSurface')
         material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')

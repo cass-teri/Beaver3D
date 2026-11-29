@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Send edited scenes back to ZBrush and Substance 3D Painter from the File menu.
+  - **Send to ZBrush…** writes the chosen models as GoZ files and asks ZBrush to load them. SubTools that came from ZBrush update in place: when the topology is unchanged only vertex positions are rewritten and the rest of the GoZ file is kept, so ZBrush can keep subdivision levels, masks and creases. Other models become linked new SubTools. Quads are restored from imported triangle pairs or Auto Retopology, with UVs, PolyPaint and PolyGroups. Windows and macOS.
+  - **Send to Painter…** reloads the mesh of the Painter project the models came from, keeping its layers and matching Texture Sets by name, or creates a new Painter project. It refuses to remove an existing Texture Set and never saves the Painter project.
+  - Snap exported UV coordinates within 0.000001 of tile edges to the exact boundary. This prevents Painter rejecting the OpenPBR playground's ice cubes as spanning UDIMs because of floating-point drift; scene UVs and meaningful tile crossings are preserved.
+  - Painter imports now name surfaces after their Texture Sets and remember their `.spp`. Painter is also found in its default Windows install location.
+  - MCP adds `send_to_app` for both, with progress and results in `get_application_state`.
+
 Ray tracing hardware and a faster BVH. Timing on real GPUs is still pending.
 
 - GPU renders on ray tracing hardware (DX12 ray tracing tier 1.1 or Vulkan ray queries, such as NVIDIA RTX and AMD RX 6000 or newer) trace every camera, bounce, shadow and photon ray against a hardware acceleration structure instead of the shader's BVH loop. Triangles whose materials stop every ray are committed by the hardware without running shader code. Cutouts, image layers, finite USD lights and alpha and translucent shadows are offered to the shader and use the same rules as before; their geometry never offers a triangle twice, so stochastic opacity is unchanged. The render device name ends in "ray tracing hardware" when it is used. Scenes with a GPU memory budget, paged scenes, macOS and other GPUs keep the software BVH. A failed pipeline or acceleration-structure build falls back to the software BVH for that device. Set `BEAVER_RAY_TRACING=0` to compare with the software BVH.

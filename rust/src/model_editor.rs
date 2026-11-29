@@ -795,6 +795,7 @@ pub(crate) mod tests {
             local_import: None,
             append_import: false,
             painter_retry: None,
+            send: Default::default(),
             usd_request: json!({}),
             render_devices: Vec::new(),
             doc,
