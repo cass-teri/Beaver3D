@@ -489,14 +489,35 @@ fn build_openpbr() -> io::Result<()> {
     // Compile each entry point with only its reachable functions. Otherwise GPU
     // drivers also compile unused legacy lobes, volume helpers and the other
     // integrator, causing excessive pipeline compilation time and memory use.
-    for (entry, file) in [
-        ("main", "trace.wgsl"),
-        ("trace_photons", "photons.wgsl"),
-        ("resolve_film", "resolve.wgsl"),
-        ("converge_groups", "adaptive.wgsl"),
+    // Ray-query GPUs trace with the hardware traversal instead of the BVH loop.
+    // Naga 27 cannot write ray queries as WGSL, so the reachable-function
+    // pruning below runs with a stand-in for closest_hit that calls what the
+    // hardware traversal calls; the stand-in is then swapped for it and the
+    // result validated with ray queries.
+    let (begin, end) = ("// BEGIN SOFTWARE TRAVERSAL", "// END SOFTWARE TRAVERSAL");
+    let software = shader.find(begin).expect("software traversal start")
+        ..shader.find(end).expect("software traversal end") + end.len();
+    let mut stand_in = shader.clone();
+    stand_in.replace_range(
+        software,
+        "fn closest_hit(ray:Ray,primary:bool,shadow:bool,plates:bool,presence:bool,target_index:u32,rng:ptr<function,u32>)->Hit {\n\
+         let index=params.scene.y;let h=Hit(ray.origin.x,index,ray.direction);\n\
+         if accept_hit(triangle_at(index),index,h,primary,shadow,plates,presence,target_index,rng) {return h;}\n\
+         return Hit(1e30,MISS,vec3f(0.0));\n}",
+    );
+    let hardware_traversal = fs::read_to_string("src/gpu/hardware_traversal.wgsl")?;
+    for (entry, file, source, hardware) in [
+        ("main", "trace.wgsl", &shader, false),
+        ("trace_photons", "photons.wgsl", &shader, false),
+        ("resolve_film", "resolve.wgsl", &shader, false),
+        ("converge_groups", "adaptive.wgsl", &shader, false),
+        ("probe_hits", "probe.wgsl", &shader, false),
+        ("main", "trace_rt.wgsl", &stand_in, true),
+        ("trace_photons", "photons_rt.wgsl", &stand_in, true),
+        ("probe_hits", "probe_rt.wgsl", &stand_in, true),
     ] {
-        let mut module = naga::front::wgsl::parse_str(&shader)
-            .map_err(|e| io::Error::other(e.emit_to_string(&shader)))?;
+        let mut module = naga::front::wgsl::parse_str(source)
+            .map_err(|e| io::Error::other(e.emit_to_string(source)))?;
         module.entry_points.retain(|e| e.name == entry);
         naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
         let info = naga::valid::Validator::new(
@@ -504,13 +525,40 @@ fn build_openpbr() -> io::Result<()> {
             naga::valid::Capabilities::empty(),
         )
         .validate(&module)
-        .map_err(|e| io::Error::other(format!("OpenPBR {entry} shader: {e:?}")))?;
-        let wgsl = naga::back::wgsl::write_string(
+        .map_err(|e| io::Error::other(format!("OpenPBR {entry} shader ({file}): {e:?}")))?;
+        let mut wgsl = naga::back::wgsl::write_string(
             &module,
             &info,
             naga::back::wgsl::WriterFlags::EXPLICIT_TYPES,
         )
         .map_err(|e| io::Error::other(e.to_string()))?;
+        if hardware {
+            let start = wgsl
+                .find("fn closest_hit(")
+                .expect("closest_hit stand-in in the pruned shader");
+            let mut depth = 0;
+            let mut close = None;
+            for (offset, character) in wgsl[start..].char_indices() {
+                match character {
+                    '{' => depth += 1,
+                    '}' if depth == 1 => {
+                        close = Some(start + offset + 1);
+                        break;
+                    }
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            wgsl.replace_range(start..close.expect("closest_hit body"), &hardware_traversal);
+            let module = naga::front::wgsl::parse_str(&wgsl)
+                .map_err(|e| io::Error::other(e.emit_to_string(&wgsl)))?;
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::RAY_QUERY,
+            )
+            .validate(&module)
+            .map_err(|e| io::Error::other(format!("OpenPBR {entry} shader ({file}): {e:?}")))?;
+        }
         fs::write(out.join(file), wgsl)?;
     }
     Ok(())

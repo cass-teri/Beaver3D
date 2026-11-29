@@ -1703,3 +1703,17 @@ fn resolve_film(@builtin(global_invocation_id) id:vec3u) {
     }
     film[params.dispatch.w+index]=total;
 }
+
+// Test-only traversal probe (gpu/native_tests.rs): film record i holds a ray
+// (beauty: origin and kind, 0 camera or 1 shadow; transmission: direction and
+// the target triangle's bits) and receives its hit distance, triangle bits and
+// the last two barycentrics in base_moments.
+@compute @workgroup_size(64)
+fn probe_hits(@builtin(global_invocation_id) id:vec3u) {
+    if id.x>=params.tile.x {return;}
+    let record=film[id.x];
+    let kind=u32(record.beauty.w);
+    var rng=id.x*747796405u+2891336453u;
+    let h=closest_hit(Ray(record.beauty.xyz,record.transmission.xyz),kind==0u,kind==1u,true,false,bitcast<u32>(record.transmission.w),&rng);
+    film[id.x].base_moments=vec4f(h.distance,bitcast<f32>(h.index),h.bary.y,h.bary.z);
+}

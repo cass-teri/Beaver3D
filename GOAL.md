@@ -328,6 +328,14 @@ deliverables remain unchecked below. See [GPU validation notes](rust/benchmarks/
 
 ### Path tracing throughput
 
+- [ ] Trace with ray tracing hardware where available (wgpu `EXPERIMENTAL_RAY_QUERY`: DX12 ray tracing tier 1.1 and Vulkan ray queries; not Metal in wgpu 27).
+  - [x] Build one BLAS (two geometries: triangles whose materials stop every ray, opaque; the rest, without duplicate candidates) and a one-instance TLAS per render job. Pack those triangle classes contiguously so hit indices need no remapping, and drop the software BVH from GPU memory.
+  - [x] Generate `trace_rt`, `photons_rt` and the test probe from `hardware_traversal.wgsl`, which replaces the software traversal and shares `accept_hit` with it. Naga 27 cannot write ray queries as WGSL, so `build.rs` prunes with a stand-in and validates the spliced result with ray queries.
+  - [x] Cache the hardware DX12 pipelines as DXIL: the acceleration structure is the SRV after the buffers. Fall back to the software BVH for GPU budgets, paging, empty scenes, failed pipelines or builds, and `BEAVER_RAY_TRACING=0`. The device name ends in "ray tracing hardware".
+  - [x] On software Vulkan (lavapipe, which implements ray queries), hardware traversal matches the CPU BVH for 157,056 camera, bounce and shadow rays (one grazing difference), and the full OpenPBR pipeline compiles in about 60 s. `native_environment_visibility` and `native_image_layers_respect_depth_and_soft_alpha` pass with hardware traversal; `native_glass_without_caustics_matches_cpu_and_does_not_sparkle` failed there and is not yet diagnosed.
+  - [ ] Time a Playground final render on the RTX 3080 Ti with and without `BEAVER_RAY_TRACING=0`, check cold DXC compile time and that the status shows ray tracing hardware, and compare the images.
+  - [ ] Evaluate shadow rays that end at the first opaque blocker and BLAS compaction.
+
 - [ ] Remove GPU stalls and redundant per-sample work found by reviewing the OpenPBR Playground preset, keeping the converged image unchanged.
   - [x] Publish final-render progress previews on the 250 ms interval regardless of tile flush. At the default flush, limit CPU and GPU viewport updates to about a fifth of render time.
   - [x] Sample each material map once per GPU shading point.

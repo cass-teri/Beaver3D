@@ -9,6 +9,11 @@ fn device(limits: wgpu::Limits) -> GpuContext {
             .expect("A desktop compute adapter is required");
     let info = adapter.get_info();
     println!("GPU regression adapter: {:?} / {}", info.backend, info.name);
+    let limits = if ray_queries(&adapter) {
+        limits.using_acceleration_structure_values(adapter.limits())
+    } else {
+        limits
+    };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: limits,
         ..device_descriptor(&adapter, "Beaver GPU regression")
@@ -22,19 +27,20 @@ fn device(limits: wgpu::Limits) -> GpuContext {
 fn native_openpbr_pipelines_compile_without_rendering() {
     let context = device(wgpu::Limits::default());
     let start = Instant::now();
-    let (_, layout) = context.pipeline().expect("OpenPBR path pipeline");
+    let hardware = context.hardware.load(Ordering::Relaxed);
+    let (_, layout) = context.pipeline(hardware).expect("OpenPBR path pipeline");
     println!(
-        "OpenPBR path pipeline compiled in {:.2}s",
+        "OpenPBR path pipeline (hardware traversal: {hardware}) compiled in {:.2}s",
         start.elapsed().as_secs_f64()
     );
     context
-        .photon_pipeline(&layout)
+        .photon_pipeline(hardware, &layout)
         .expect("OpenPBR photon pipeline");
     context
-        .resolve_pipeline(&layout)
+        .resolve_pipeline(hardware, &layout)
         .expect("GPU film resolve pipeline");
     context
-        .adaptive_pipeline(&layout)
+        .adaptive_pipeline(hardware, &layout)
         .expect("GPU adaptive convergence pipeline");
     println!(
         "OpenPBR and film pipelines compiled in {:.2}s; no dispatches",
@@ -1726,4 +1732,536 @@ fn cpu_large_usd_scene_reference() {
         "CPU USD reference render completed in {:.2}s",
         start.elapsed().as_secs_f64()
     );
+}
+
+const PROBE: Shader = Shader {
+    label: "Beaver traversal probe",
+    source: include_str!(concat!(env!("OUT_DIR"), "/probe.wgsl")),
+    entry: "probe_hits",
+};
+const PROBE_HARDWARE: Shader = Shader {
+    label: "Beaver traversal probe (ray tracing hardware)",
+    source: include_str!(concat!(env!("OUT_DIR"), "/probe_rt.wgsl")),
+    entry: "probe_hits",
+};
+/// A ray for the traversal probe, in the packed scene's normalized space.
+#[derive(Clone, Copy)]
+struct ProbeRay {
+    origin: V3,
+    direction: V3,
+    shadow: bool,
+}
+/// A cluttered interior: large wall and floor triangles, dense props of very
+/// different sizes, thin slats, and a cutout material (1) that rays pass.
+fn traversal_scene(props: usize, detail: usize) -> Document {
+    let mut doc = Document::sphere();
+    doc.triangles.clear();
+    doc.materials = vec![
+        material("Solid", [0.6; 3], 0., 0.5),
+        material("Cutout", [0.6; 3], 0., 0.5),
+    ];
+    doc.materials[1]["inputs"]["geometry_opacity"] = serde_json::json!({"value":[0.25,0.25,0.25]});
+    let mut push = |p: [V3; 3], material: usize| {
+        doc.triangles.push(Triangle {
+            positions: p,
+            normals: [[0., 1., 0.]; 3],
+            uv: [[0.; 2]; 3],
+            uv1: None,
+            colors: None,
+            material,
+        })
+    };
+    let quad =
+        |push: &mut dyn FnMut([V3; 3], usize), o: V3, u: V3, v: V3, n: usize, material: usize| {
+            for i in 0..n {
+                for j in 0..n {
+                    let p = |a: usize, b: usize| {
+                        add(
+                            o,
+                            add(mul(u, a as f32 / n as f32), mul(v, b as f32 / n as f32)),
+                        )
+                    };
+                    push([p(i, j), p(i + 1, j), p(i + 1, j + 1)], material);
+                    push([p(i, j), p(i + 1, j + 1), p(i, j + 1)], material);
+                }
+            }
+        };
+    quad(&mut push, [-4., 0., -3.], [8., 0., 0.], [0., 0., 6.], 1, 0);
+    quad(&mut push, [-4., 0., -3.], [0., 3., 0.], [8., 0., 0.], 1, 0);
+    quad(&mut push, [-4., 0., -3.], [0., 0., 6.], [0., 3., 0.], 1, 0);
+    let mut state = 0x2545_f491_u32;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    };
+    for k in 0..props {
+        let center = [
+            random() * 7. - 3.5,
+            random() * 2.5 + 0.1,
+            random() * 5. - 2.5,
+        ];
+        let radius = if k % 5 == 0 {
+            0.3
+        } else {
+            0.02 + random() * 0.08
+        };
+        let (rings, sides) = (detail, detail * 2);
+        let material = usize::from(k % 7 == 3);
+        for i in 0..rings {
+            for j in 0..sides {
+                let p = |i: usize, j: usize| {
+                    let theta = i as f32 / rings as f32 * std::f32::consts::PI;
+                    let phi = j as f32 / sides as f32 * std::f32::consts::TAU;
+                    add(
+                        center,
+                        mul(
+                            [
+                                theta.sin() * phi.cos(),
+                                theta.cos(),
+                                theta.sin() * phi.sin(),
+                            ],
+                            radius,
+                        ),
+                    )
+                };
+                push([p(i, j), p(i + 1, j), p(i + 1, j + 1)], material);
+                push([p(i, j), p(i + 1, j + 1), p(i, j + 1)], material);
+            }
+        }
+        if k % 9 == 0 {
+            // A thin slat.
+            let x = center[0];
+            quad(
+                &mut push,
+                [x, 0., center[2]],
+                [0.01, 0., 0.],
+                [0., 1.2, 0.],
+                8,
+                0,
+            );
+        }
+    }
+    doc
+}
+/// Camera rays over the scene, plus a diffuse bounce and a shadow ray toward a
+/// ceiling light from each camera hit found by the CPU BVH.
+fn traversal_rays(
+    bvh: &crate::pathtrace::bvh::Bvh,
+    triangles: &[Triangle],
+    edge: usize,
+) -> Vec<ProbeRay> {
+    use crate::pathtrace::bvh::Ray;
+    let eye = [0.1, 0.3, 0.9];
+    let target = [0., 0., -0.2];
+    let forward = unit(sub(target, eye));
+    let right = unit(cross(forward, [0., 1., 0.]));
+    let up = cross(right, forward);
+    let mut state = 99_u32;
+    let mut random = move || {
+        state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        (state >> 8) as f32 / (1 << 24) as f32
+    };
+    let mut rays = vec![];
+    let mut secondary = vec![];
+    for y in 0..edge {
+        for x in 0..edge {
+            let sx = (x as f32 + 0.5) / edge as f32 * 2. - 1.;
+            let sy = 1. - (y as f32 + 0.5) / edge as f32 * 2.;
+            let direction = unit(add(forward, add(mul(right, sx * 0.8), mul(up, sy * 0.8))));
+            rays.push(ProbeRay {
+                origin: eye,
+                direction,
+                shadow: false,
+            });
+            let Some(hit) = bvh.closest(
+                triangles,
+                Ray {
+                    origin: eye,
+                    direction,
+                },
+                f32::INFINITY,
+                |h| triangles[h.triangle].material == 0,
+            ) else {
+                continue;
+            };
+            let t = &triangles[hit.triangle];
+            let mut normal = unit(cross(
+                sub(t.positions[1], t.positions[0]),
+                sub(t.positions[2], t.positions[0]),
+            ));
+            if dot(normal, direction) > 0. {
+                normal = mul(normal, -1.);
+            }
+            let point = add(add(eye, mul(direction, hit.distance)), mul(normal, 1e-4));
+            let (u, v) = (random(), random());
+            let tangent = unit(cross(
+                if normal[0].abs() > 0.5 {
+                    [0., 1., 0.]
+                } else {
+                    [1., 0., 0.]
+                },
+                normal,
+            ));
+            let bitangent = cross(normal, tangent);
+            let (r, phi) = (u.sqrt(), std::f32::consts::TAU * v);
+            let bounce = unit(add(
+                add(mul(tangent, r * phi.cos()), mul(bitangent, r * phi.sin())),
+                mul(normal, (1. - u).sqrt()),
+            ));
+            secondary.push(ProbeRay {
+                origin: point,
+                direction: bounce,
+                shadow: false,
+            });
+            let light = [random() * 0.4 - 0.2, 0.95, random() * 0.4 - 0.2];
+            secondary.push(ProbeRay {
+                origin: point,
+                direction: unit(sub(light, point)),
+                shadow: true,
+            });
+        }
+    }
+    rays.extend(secondary);
+    rays
+}
+/// Traces `rays` with the GPU traversal of `layout_entries` / `shader` and
+/// returns each hit (distance, packed triangle) with the dispatch time.
+fn probe_hits(
+    context: &GpuContext,
+    scene: &PackedScene,
+    shader: &Shader,
+    rays: &[ProbeRay],
+    acceleration: Option<&wgpu::Tlas>,
+) -> (Vec<Option<(f32, u32)>>, f64) {
+    let device = &context.device;
+    let entries: Vec<wgpu::BindGroupLayoutEntry> = TRACE_BINDINGS
+        .iter()
+        .copied()
+        .chain(acceleration.map(|_| ACCELERATION_BINDING))
+        .collect();
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &entries,
+    });
+    let pipeline = context.compute_pipeline(shader, &layout).unwrap();
+    let mut parameters = Parameters::zeroed();
+    parameters.tile[0] = rays.len() as u32;
+    parameters.scene[1] = scene.traversal_count();
+    let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(&parameters),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let records: Vec<FilmPixel> = rays
+        .iter()
+        .map(|r| FilmPixel {
+            beauty: [
+                r.origin[0],
+                r.origin[1],
+                r.origin[2],
+                f32::from(u8::from(r.shadow)),
+            ],
+            transmission: [
+                r.direction[0],
+                r.direction[1],
+                r.direction[2],
+                f32::from_bits(u32::MAX),
+            ],
+            base_moments: [0.; 4],
+        })
+        .collect();
+    let film = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(&records),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: film.size(),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let luts = storage(
+        device,
+        "LUTs",
+        &vec![0u8; 16 * (paging::TABLE_START as usize / 16 + 16)],
+    );
+    let buffers = [
+        storage(device, "Triangles", bytemuck::cast_slice(&scene.triangles)),
+        storage(device, "BVH", bytemuck::cast_slice(&scene.nodes)),
+        storage(device, "Materials", bytemuck::cast_slice(&scene.materials)),
+        storage(device, "Images", &[0u8; 16]),
+    ];
+    let emitters = storage(device, "Emitters", bytemuck::cast_slice(&scene.emitters));
+    let environment = storage(
+        device,
+        "Environment",
+        bytemuck::cast_slice(&scene.environment_cdf),
+    );
+    let mut bindings = vec![
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &uniform,
+                offset: 0,
+                size: std::num::NonZeroU64::new(size_of::<Parameters>() as u64),
+            }),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: buffers[0].as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: buffers[1].as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: buffers[2].as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 4,
+            resource: buffers[3].as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 5,
+            resource: film.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 6,
+            resource: emitters.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 7,
+            resource: environment.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 8,
+            resource: luts.as_entire_binding(),
+        },
+    ];
+    if let Some(tlas) = acceleration {
+        bindings.push(wgpu::BindGroupEntry {
+            binding: ACCELERATION_BINDING.binding,
+            resource: tlas.as_binding(),
+        });
+    }
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &bindings,
+    });
+    let dispatch = |copy: bool| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[0]);
+            pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);
+        }
+        if copy {
+            encoder.copy_buffer_to_buffer(&film, 0, &readback, 0, film.size());
+        }
+        let index = context.queue.submit([encoder.finish()]);
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+            .unwrap();
+    };
+    // The first dispatch includes any deferred driver compilation.
+    dispatch(false);
+    let start = Instant::now();
+    dispatch(true);
+    let seconds = start.elapsed().as_secs_f64();
+    readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .unwrap();
+    let hits = bytemuck::cast_slice::<u8, FilmPixel>(&readback.slice(..).get_mapped_range())
+        .iter()
+        .map(|p| {
+            let index = p.base_moments[1].to_bits();
+            (index != u32::MAX).then_some((p.base_moments[0], index))
+        })
+        .collect();
+    (hits, seconds)
+}
+fn packed_triangles(scene: &PackedScene) -> Vec<Triangle> {
+    scene
+        .triangles
+        .iter()
+        .map(|t| Triangle {
+            positions: [t.p0, t.p1, t.p2].map(|p| [p[0], p[1], p[2]]),
+            normals: [[0., 1., 0.]; 3],
+            uv: [[0.; 2]; 3],
+            uv1: None,
+            colors: None,
+            material: t.p0[3] as usize,
+        })
+        .collect()
+}
+/// GPU traversal finds the same closest accepted triangle as the CPU BVH for
+/// camera, bounce and shadow rays, skipping cutouts, with the software BVH and,
+/// where available, ray tracing hardware. With BEAVER_TRAVERSAL_PROPS,
+/// BEAVER_TRAVERSAL_DETAIL and BEAVER_TRAVERSAL_EDGE it reports throughput on
+/// larger scenes.
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_traversal_matches_cpu_bvh() {
+    let instance = wgpu::Instance::new(&instance_descriptor());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let context = device(super::device_limits(&adapter));
+    let setting = |name: &str, default: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let doc = traversal_scene(
+        setting("BEAVER_TRAVERSAL_PROPS", 60),
+        setting("BEAVER_TRAVERSAL_DETAIL", 24),
+    );
+    let assets = SceneAssets::new(&doc);
+    let cancel = AtomicBool::new(false);
+    let scene = PackedScene::new(&doc, &assets, None, false, false, &cancel)
+        .unwrap()
+        .unwrap();
+    let triangles = packed_triangles(&scene);
+    let bvh = crate::pathtrace::bvh::Bvh::build(&triangles, &cancel).unwrap();
+    let rays = traversal_rays(&bvh, &triangles, setting("BEAVER_TRAVERSAL_EDGE", 96));
+    let expected: Vec<Option<(f32, [V3; 3])>> = rays
+        .iter()
+        .map(|ray| {
+            bvh.closest(
+                &triangles,
+                crate::pathtrace::bvh::Ray {
+                    origin: ray.origin,
+                    direction: ray.direction,
+                },
+                f32::INFINITY,
+                |h| triangles[h.triangle].material == 0,
+            )
+            .map(|h| (h.distance, triangles[h.triangle].positions))
+        })
+        .collect();
+    let mut runs = vec![("Software BVH", PROBE, scene, None::<Acceleration>)];
+    if context.hardware.load(Ordering::Relaxed) {
+        let hardware = PackedScene::new(&doc, &assets, None, false, true, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(
+            hardware.opaque_triangles > 0 && hardware.opaque_triangles < triangles.len() as u32
+        );
+        let start = Instant::now();
+        let acceleration = context.build_acceleration(&hardware).unwrap();
+        println!(
+            "Acceleration structure built in {:.3} s",
+            start.elapsed().as_secs_f64()
+        );
+        runs.push((
+            "Ray tracing hardware",
+            PROBE_HARDWARE,
+            hardware,
+            Some(acceleration),
+        ));
+    } else {
+        println!("No ray tracing hardware on this device");
+    }
+    for (name, shader, packed, acceleration) in &runs {
+        let (hits, seconds) = probe_hits(
+            &context,
+            packed,
+            shader,
+            &rays,
+            acceleration.as_ref().map(|a| &a.tlas),
+        );
+        let mismatches = expected
+            .iter()
+            .zip(&hits)
+            .filter(|(cpu, gpu)| match (cpu, gpu) {
+                (None, None) => false,
+                (Some((distance, positions)), Some((gpu_distance, index))) => {
+                    let t = &packed.triangles[*index as usize];
+                    let gpu_positions = [t.p0, t.p1, t.p2].map(|p| [p[0], p[1], p[2]]);
+                    gpu_positions != *positions
+                        && (distance - gpu_distance).abs() > 1e-5 * distance.max(1.)
+                }
+                _ => true,
+            })
+            .count();
+        println!(
+            "{name}: {} triangles, {} rays in {:.3} s ({:.2} Mrays/s), {mismatches} mismatches",
+            triangles.len(),
+            rays.len(),
+            seconds,
+            rays.len() as f64 / seconds / 1e6,
+        );
+        assert!(
+            mismatches * 1000 <= rays.len(),
+            "{name}: {mismatches} of {} rays differ",
+            rays.len()
+        );
+    }
+}
+
+/// CPU path tracing of the cluttered traversal scene, writing linear RGBA to
+/// BEAVER_RENDER_LINEAR for fixed-seed comparisons between BVH versions.
+#[test]
+#[ignore = "Benchmark; set BEAVER_RENDER_LINEAR to keep the image"]
+fn cpu_traversal_scene_render() {
+    let setting = |name: &str, default: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let mut req = request(traversal_scene(
+        setting("BEAVER_TRAVERSAL_PROPS", 60),
+        setting("BEAVER_TRAVERSAL_DETAIL", 24),
+    ));
+    let size = setting("BEAVER_RENDER_WIDTH", 160);
+    req.size = [size, size];
+    req.samples = setting("BEAVER_RENDER_SAMPLES", 4) as u32;
+    req.bounces = 4;
+    req.options.key = 1.;
+    req.options.fill = 0.3;
+    req.options.ambient = 0.5;
+    req.options.transparent = false;
+    req.camera.distance = 1.2;
+    let cancel = AtomicBool::new(false);
+    let start = Instant::now();
+    let scene = crate::render_job::prepare_scene(&req, &cancel)
+        .unwrap()
+        .unwrap();
+    let prepare = start.elapsed().as_secs_f64();
+    let mut film = Film::new(req.size[0], req.size[1]);
+    let start = Instant::now();
+    for _ in 0..req.samples {
+        assert!(film.add_sample(&scene, &req.camera, &req.options, req.bounces, &cancel));
+    }
+    let trace = start.elapsed().as_secs_f64();
+    println!(
+        "CPU traversal scene: {} triangles, prepare {:.3} s, {} samples at {}x{} in {:.3} s",
+        req.document.triangles.len(),
+        prepare,
+        req.samples,
+        size,
+        size,
+        trace
+    );
+    if let Some(path) = std::env::var_os("BEAVER_RENDER_LINEAR") {
+        let values: Vec<f32> = (0..req.size[0] * req.size[1])
+            .flat_map(|i| film.linear_pixel(i, &req.options))
+            .collect();
+        std::fs::write(path, bytemuck::cast_slice(&values)).unwrap();
+    }
 }

@@ -3,7 +3,7 @@
 //! HLSL wgpu would for the shared trace bind group, compile it once, and keep the
 //! signed DXIL in the user's local cache. Later launches hand it straight to the
 //! driver. Any mismatch or failure falls back to wgpu's own WGSL compilation.
-use super::{Shader, ShaderBuild, ShaderPhase, TRACE_BINDINGS};
+use super::{ACCELERATION_BINDING, Shader, ShaderBuild, ShaderPhase, TRACE_BINDINGS};
 use naga::back::hlsl;
 use std::{
     borrow::Cow,
@@ -216,9 +216,10 @@ pub(super) fn hlsl(
 ) -> Result<(String, String, [u32; 3]), String> {
     let module = naga::front::wgsl::parse_str(shader.source)
         .map_err(|error| error.emit_to_string(shader.source))?;
+    // The ray tracing hardware pipelines use ray queries; the others ignore it.
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
+        naga::valid::Capabilities::RAY_QUERY,
     )
     .validate(&module)
     .map_err(|error| format!("{error:?}"))?;
@@ -255,13 +256,15 @@ pub(super) fn hlsl(
 /// Mirrors wgpu-hal's DX12 `create_pipeline_layout` for one bind group of buffers:
 /// static views fill a descriptor table (SRVs, UAVs and CBVs each from register 0),
 /// dynamic uniforms become root CBVs after them, and wgpu-core always reserves the
-/// next CBV for its special constants.
+/// next CBV for its special constants. The hardware traversal layout appends the
+/// acceleration structure, an SRV after the buffers; shaders without it never
+/// name its register, so both layouts share one map and cache entry.
 fn options(shader_model: hlsl::ShaderModel) -> Result<hlsl::Options, String> {
     use wgpu::BufferBindingType as Ty;
     let [mut cbv, mut srv, mut uav] = [hlsl::BindTarget::default(); 3];
     let mut binding_map = hlsl::BindingMap::default();
     let mut dynamic_uniforms = Vec::new();
-    for entry in TRACE_BINDINGS.iter() {
+    for entry in TRACE_BINDINGS.iter().chain([&ACCELERATION_BINDING]) {
         if entry.count.is_some() {
             return Err("Cached DXIL does not support binding arrays".into());
         }

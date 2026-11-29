@@ -63,9 +63,17 @@ by a normal Cargo build; that build validates and packages WGSL with Naga.
 The paging fixture now budgets 2 MiB so the shared OpenPBR LUT and a small page
 cache fit; its old 1 MiB budget could not contain the LUT itself.
 
-## SAH BVH traversal
+## Ray tracing hardware and the SAH BVH
 
-The shared CPU/GPU BVH uses a binned surface-area heuristic and visits the nearer child first.
+GPUs that offer wgpu's `EXPERIMENTAL_RAY_QUERY` (DX12 ray tracing tier 1.1
+with shader model 6.5, or Vulkan `VK_KHR_ray_query`) trace with a hardware
+acceleration structure. Each render job builds one BLAS with two geometries,
+triangles whose materials stop every ray (opaque, committed by the hardware)
+and the rest (offered to `accept_hit`, no duplicate candidates), and a
+one-instance TLAS. `PackedScene` stores the two classes contiguously, so
+`params.scene.y` is the opaque count and hit indices need no table. GPU
+budgets, paging, macOS and other GPUs use the software BVH, now a binned
+surface-area-heuristic tree traversed nearest child first.
 
 Measured in a Linux workspace without a hardware GPU:
 
@@ -75,3 +83,22 @@ Measured in a Linux workspace without a hardware GPU:
 | CPU traversal per ray: camera, bounce, shadow | 4.9, 6.7, 3.4 µs | 0.9, 1.2, 0.7 µs |
 | Fixed-seed CPU render, 493,318 triangles, 160², 4 spp | 3.04 s | 1.85 s, bit-identical |
 | GPU software traversal, lavapipe, 822,150 triangles | 0.80 Mrays/s | 1.87 Mrays/s |
+| Hardware traversal vs CPU BVH, 157,056 rays (lavapipe) | — | 1 grazing difference |
+
+lavapipe implements ray queries in software, so its hardware-path timing says
+nothing about RT cores. Both the software-BVH and hardware OpenPBR pipelines
+compile there in about 60 s.
+
+### Maintainer validation
+
+- `cargo test --release native_traversal_matches_cpu_bvh -- --ignored --nocapture`
+  compares software and hardware GPU traversal with the CPU BVH and prints
+  rays per second. `BEAVER_TRAVERSAL_PROPS=200 BEAVER_TRAVERSAL_DETAIL=32
+  BEAVER_TRAVERSAL_EDGE=256` gives a larger scene.
+- Time the Playground final render with ray tracing hardware, then with
+  `BEAVER_RAY_TRACING=0` set before launching Beaver3D. The render status names
+  the device with "ray tracing hardware" when it is used. Separate the first
+  launch, which compiles the new DXIL, from warm renders. Compare the images.
+- Run the native GPU tests on DX12, including
+  `native_cached_dxil_uses_the_hlsl_wgpu_generates` and
+  `native_openpbr_pipelines_compile_without_rendering`.

@@ -1,5 +1,7 @@
 //! Portable wgpu compute path tracing. CPU material images are uploaded as
-//! compact 8-bit or linear RGBA16F texels; no native ray tracing extension is required.
+//! compact 8-bit or linear RGBA16F texels. GPUs with ray queries (Vulkan and
+//! DX12 ray tracing hardware) traverse a hardware acceleration structure;
+//! others, and paged scenes, use the shared software BVH.
 use crate::pathtrace::fuzz_lut;
 use crate::{
     assets::{ImageMap, SceneAssets},
@@ -28,6 +30,8 @@ mod shader_cache;
 mod textures;
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/trace.wgsl"));
 const PHOTON_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/photons.wgsl"));
+const HARDWARE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/trace_rt.wgsl"));
+const HARDWARE_PHOTON_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/photons_rt.wgsl"));
 const RESOLVE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/resolve.wgsl"));
 const ADAPTIVE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/adaptive.wgsl"));
 
@@ -45,6 +49,16 @@ const TRACE: Shader = Shader {
 const PHOTONS: Shader = Shader {
     label: "Beaver photon tracer",
     source: PHOTON_SHADER,
+    entry: "trace_photons",
+};
+const TRACE_HARDWARE: Shader = Shader {
+    label: "Beaver path tracer (ray tracing hardware)",
+    source: HARDWARE_SHADER,
+    entry: "main",
+};
+const PHOTONS_HARDWARE: Shader = Shader {
+    label: "Beaver photon tracer (ray tracing hardware)",
+    source: HARDWARE_PHOTON_SHADER,
     entry: "trace_photons",
 };
 const RESOLVE: Shader = Shader {
@@ -154,6 +168,24 @@ const TRACE_BINDINGS: [wgpu::BindGroupLayoutEntry; 9] = {
         buffer_entry(8, Storage { read_only: true }),
     ]
 };
+/// The trace bind group layout for the software BVH or ray tracing hardware.
+fn trace_bindings(hardware: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    TRACE_BINDINGS
+        .iter()
+        .copied()
+        .chain(hardware.then_some(ACCELERATION_BINDING))
+        .collect()
+}
+/// Hardware traversal adds the scene's top-level acceleration structure to
+/// the trace bind group, after `TRACE_BINDINGS`.
+const ACCELERATION_BINDING: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
+    binding: 9,
+    visibility: wgpu::ShaderStages::COMPUTE,
+    ty: wgpu::BindingType::AccelerationStructure {
+        vertex_return: false,
+    },
+    count: None,
+};
 const IN_FLIGHT: usize = 4;
 /// Longest wait for any single GPU submission before falling back to the CPU.
 const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -202,15 +234,19 @@ pub fn device_descriptor(
     let cached_dxil = cfg!(target_os = "windows")
         && adapter.get_info().backend == wgpu::Backend::Dx12
         && adapter.features().contains(passthrough);
+    let ray_queries = ray_queries(adapter);
     let mut required_features = wgpu::Features::empty();
     required_features.set(passthrough, cached_dxil);
+    required_features.set(wgpu::Features::EXPERIMENTAL_RAY_QUERY, ray_queries);
     wgpu::DeviceDescriptor {
         label: Some(label),
         required_limits: device_limits(adapter),
         required_features,
-        experimental_features: if cached_dxil {
+        experimental_features: if cached_dxil || ray_queries {
             // SAFETY: the only passthrough shaders are DXIL that shader_cache
-            // compiles from naga's HLSL for the matching pipeline layout.
+            // compiles from naga's HLSL for the matching pipeline layout. Ray
+            // queries only read acceleration structures built here from the
+            // packed scene triangles, and are used only after the build completes.
             unsafe { wgpu::ExperimentalFeatures::enabled() }
         } else {
             wgpu::ExperimentalFeatures::disabled()
@@ -219,6 +255,14 @@ pub fn device_descriptor(
     }
 }
 
+/// Whether devices on `adapter` trace with ray tracing hardware. Set
+/// `BEAVER_RAY_TRACING=0` to keep the software BVH, for comparisons.
+pub(crate) fn ray_queries(adapter: &wgpu::Adapter) -> bool {
+    adapter
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        && std::env::var("BEAVER_RAY_TRACING").map_or(true, |value| value.trim() != "0")
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Parameters {
@@ -379,7 +423,11 @@ struct PackedScene<'a> {
     light_groups: u32,
     environment_cdf: Vec<crate::environment_sampling::Cell>,
     environment_grid: [u32; 2],
+    /// Software BVH nodes; empty with hardware traversal.
     nodes: Vec<FlatNode>,
+    /// With hardware traversal, the leading triangles whose materials stop every ray.
+    opaque_triangles: u32,
+    hardware: bool,
     materials: Vec<GpuMaterial>,
     images: Vec<Cow<'a, ImageMap>>,
     image_formats: Vec<textures::Format>,
@@ -393,6 +441,7 @@ impl<'a> PackedScene<'a> {
         assets: &'a SceneAssets,
         image_budget: Option<u64>,
         prepare_guides: bool,
+        hardware: bool,
         cancel: &AtomicBool,
     ) -> Result<Option<Self>, String> {
         doc.validate()?;
@@ -401,52 +450,11 @@ impl<'a> PackedScene<'a> {
         let Some(geometry) = SceneGeometry::new(doc, assets, bounds, cancel) else {
             return Ok(None);
         };
-        let (nodes, indices) = geometry.bvh.flattened();
-        let distribution = &geometry.emitters;
-        let mut reverse = vec![0u32; indices.len()];
-        for (new, old) in indices.iter().enumerate() {
-            reverse[*old] = new as u32;
+        let (mut nodes, indices) = geometry.bvh.flattened();
+        if hardware {
+            // The acceleration structure replaces the BVH on the GPU.
+            nodes = Vec::new();
         }
-        let emitter_count = distribution.entries.len() as u32;
-        let light_groups = distribution.groups.len() as u32;
-        let emitters = distribution
-            .entries
-            .iter()
-            .chain(&distribution.group_entries)
-            .map(|e| crate::emitters::Emitter {
-                triangle: reverse[e.triangle as usize],
-                ..*e
-            })
-            .chain(light_group_records(&distribution.groups))
-            .collect();
-        let triangles = indices
-            .iter()
-            .map(|index| {
-                let t = &geometry.triangles[*index];
-                let uv1 = t.uv1.unwrap_or(t.uv);
-                let uv = |i: usize| [t.uv[i][0], t.uv[i][1], uv1[i][0], uv1[i][1]];
-                let colors = t.colors.unwrap_or([0xffffff; 3]);
-                GpuTriangle {
-                    p0: four(t.positions[0], t.material as f32),
-                    p1: four(t.positions[1], distribution.area_pdfs[*index]),
-                    // Bit 0: vertex paint. Higher bits: light group + 1.
-                    p2: four(
-                        t.positions[2],
-                        (u32::from(t.colors.is_some())
-                            + 2 * distribution
-                                .triangle_groups
-                                .get(*index)
-                                .map_or(0, |g| g.wrapping_add(1))) as f32,
-                    ),
-                    n0: four(t.normals[0], colors[0] as f32),
-                    n1: four(t.normals[1], colors[1] as f32),
-                    n2: four(t.normals[2], colors[2] as f32),
-                    uv0: uv(0),
-                    uv1: uv(1),
-                    uv2: uv(2),
-                }
-            })
-            .collect();
         let mut images = vec![];
         let mut identities = HashMap::new();
         let mut add_image = |image: &'a ImageMap| -> u32 {
@@ -603,6 +611,75 @@ impl<'a> PackedScene<'a> {
         for material in &mut materials {
             material.photon[1] = material.traversal_flags();
         }
+        let distribution = &geometry.emitters;
+        // Hardware traversal commits triangles of materials that stop every ray
+        // without running a shader: pack them first (BVH order within each
+        // class keeps neighbours together), then the triangles it must offer
+        // to accept_hit. The software BVH needs its own leaf order.
+        let always_opaque = |index: &usize| {
+            materials
+                .get(geometry.triangles[*index].material)
+                .is_some_and(|m| m.photon[1] == SOLID | SOLID_FOR_ALPHA_SHADOWS)
+        };
+        let order: Vec<usize> = if hardware {
+            indices
+                .iter()
+                .copied()
+                .filter(always_opaque)
+                .chain(indices.iter().copied().filter(|i| !always_opaque(i)))
+                .collect()
+        } else {
+            indices.to_vec()
+        };
+        let opaque_triangles = if hardware {
+            indices.iter().filter(|i| always_opaque(i)).count() as u32
+        } else {
+            0
+        };
+        let mut reverse = vec![0u32; order.len()];
+        for (new, old) in order.iter().enumerate() {
+            reverse[*old] = new as u32;
+        }
+        let emitter_count = distribution.entries.len() as u32;
+        let light_groups = distribution.groups.len() as u32;
+        let emitters = distribution
+            .entries
+            .iter()
+            .chain(&distribution.group_entries)
+            .map(|e| crate::emitters::Emitter {
+                triangle: reverse[e.triangle as usize],
+                ..*e
+            })
+            .chain(light_group_records(&distribution.groups))
+            .collect();
+        let triangles = order
+            .iter()
+            .map(|index| {
+                let t = &geometry.triangles[*index];
+                let uv1 = t.uv1.unwrap_or(t.uv);
+                let uv = |i: usize| [t.uv[i][0], t.uv[i][1], uv1[i][0], uv1[i][1]];
+                let colors = t.colors.unwrap_or([0xffffff; 3]);
+                GpuTriangle {
+                    p0: four(t.positions[0], t.material as f32),
+                    p1: four(t.positions[1], distribution.area_pdfs[*index]),
+                    // Bit 0: vertex paint. Higher bits: light group + 1.
+                    p2: four(
+                        t.positions[2],
+                        (u32::from(t.colors.is_some())
+                            + 2 * distribution
+                                .triangle_groups
+                                .get(*index)
+                                .map_or(0, |g| g.wrapping_add(1))) as f32,
+                    ),
+                    n0: four(t.normals[0], colors[0] as f32),
+                    n1: four(t.normals[1], colors[1] as f32),
+                    n2: four(t.normals[2], colors[2] as f32),
+                    uv0: uv(0),
+                    uv1: uv(1),
+                    uv2: uv(2),
+                }
+            })
+            .collect();
         let mut environment = assets.environment.as_ref().map_or([0, 1, 1, 0], |env| {
             let source = env.source();
             [
@@ -715,6 +792,8 @@ impl<'a> PackedScene<'a> {
             light_groups,
             triangles,
             nodes,
+            opaque_triangles,
+            hardware,
             materials,
             images,
             image_formats,
@@ -722,6 +801,15 @@ impl<'a> PackedScene<'a> {
             image_bytes,
             guide_scene,
         }))
+    }
+    /// `params.scene.y`: BVH nodes, or with hardware traversal the leading
+    /// opaque triangles (see hardware_traversal.wgsl).
+    fn traversal_count(&self) -> u32 {
+        if self.hardware {
+            self.opaque_triangles
+        } else {
+            self.nodes.len() as u32
+        }
     }
     fn scene_storage_sizes(&self) -> [usize; 5] {
         [
@@ -879,13 +967,27 @@ struct TileOutput<'a, P> {
     progress: P,
 }
 
+/// A scene's acceleration structure; the TLAS keeps its BLAS alive too.
+struct Acceleration {
+    _blas: wgpu::Blas,
+    tlas: wgpu::Tlas,
+}
+/// The pipelines for one traversal: software BVH or ray tracing hardware.
+/// Both share the trace bind group; hardware adds its acceleration structure.
+#[derive(Default)]
+struct Pipelines {
+    trace: Mutex<Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>>,
+    photon: Mutex<Option<wgpu::ComputePipeline>>,
+    resolve: Mutex<Option<wgpu::ComputePipeline>>,
+    adaptive: Mutex<Option<wgpu::ComputePipeline>>,
+}
 pub struct GpuContext {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: Mutex<Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>>,
-    photon_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
-    resolve_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
-    adaptive_pipeline: Mutex<Option<wgpu::ComputePipeline>>,
+    /// Indexed by `usize::from(hardware)`.
+    pipelines: [Pipelines; 2],
+    /// Ray tracing hardware is available and has not failed on this device.
+    hardware: AtomicBool,
     serial: Mutex<()>,
     /// Sample batches submitted without waiting, oldest first. They live on the
     /// context so work left queued by a cancelled or failed job is settled by the
@@ -895,16 +997,35 @@ pub struct GpuContext {
 }
 impl GpuContext {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo) -> Self {
+        let hardware = device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         Self {
             device,
             queue,
-            pipeline: Mutex::new(None),
-            photon_pipeline: Mutex::new(None),
-            resolve_pipeline: Mutex::new(None),
-            adaptive_pipeline: Mutex::new(None),
+            pipelines: Default::default(),
+            hardware: AtomicBool::new(hardware),
             serial: Mutex::new(()),
             queued: Mutex::new(VecDeque::new()),
-            name: format!("GPU / {:?} / {}", info.backend, info.name),
+            name: format!(
+                "GPU / {:?} / {}{}",
+                info.backend,
+                info.name,
+                if hardware {
+                    " / ray tracing hardware"
+                } else {
+                    ""
+                }
+            ),
+        }
+    }
+    /// Stop using ray tracing hardware after it failed, keeping the software BVH.
+    fn disable_hardware(&self, error: &str) {
+        if self.hardware.swap(false, Ordering::Relaxed) {
+            eprintln!(
+                "Ray tracing hardware unavailable on {}, using the software BVH: {error}",
+                self.name
+            );
         }
     }
     fn check<T>(&self, action: impl FnOnce() -> T) -> Result<T, String> {
@@ -926,15 +1047,16 @@ impl GpuContext {
     }
     fn pipeline(
         &self,
+        hardware: bool,
     ) -> Result<(wgpu::ComputePipeline, wgpu::BindGroupLayout), String> {
-        let mut cache = self
-            .pipeline
+        let mut cache = self.pipelines[usize::from(hardware)]
+            .trace
             .lock()
             .map_err(|_| "GPU pipeline cache is unavailable")?;
         if let Some(pipeline) = cache.as_ref() {
             return Ok(pipeline.clone());
         }
-        let entries = TRACE_BINDINGS;
+        let entries = trace_bindings(hardware);
         let layout = self.check(|| {
             self.device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -942,40 +1064,47 @@ impl GpuContext {
                     entries: &entries,
                 })
         })?;
-        let shader = &TRACE;
+        let shader = if hardware { &TRACE_HARDWARE } else { &TRACE };
         let result = (self.compute_pipeline(shader, &layout)?, layout);
         *cache = Some(result.clone());
         Ok(result)
     }
     fn photon_pipeline(
         &self,
+        hardware: bool,
         layout: &wgpu::BindGroupLayout,
     ) -> Result<wgpu::ComputePipeline, String> {
-        let shader = &PHOTONS;
+        let shader = if hardware {
+            &PHOTONS_HARDWARE
+        } else {
+            &PHOTONS
+        };
         self.cached_pipeline(
             shader,
             layout,
-            &self.photon_pipeline,
+            &self.pipelines[usize::from(hardware)].photon,
         )
     }
     fn resolve_pipeline(
         &self,
+        hardware: bool,
         layout: &wgpu::BindGroupLayout,
     ) -> Result<wgpu::ComputePipeline, String> {
         self.cached_pipeline(
             &RESOLVE,
             layout,
-            &self.resolve_pipeline,
+            &self.pipelines[usize::from(hardware)].resolve,
         )
     }
     fn adaptive_pipeline(
         &self,
+        hardware: bool,
         layout: &wgpu::BindGroupLayout,
     ) -> Result<wgpu::ComputePipeline, String> {
         self.cached_pipeline(
             &ADAPTIVE,
             layout,
-            &self.adaptive_pipeline,
+            &self.pipelines[usize::from(hardware)].adaptive,
         )
     }
 
@@ -1049,24 +1178,130 @@ impl GpuContext {
         })
     }
 
-    /// Build each render pipeline in the background under the device lock.
+    /// The scene's acceleration structure for ray tracing hardware, built and
+    /// complete before tracing. One geometry holds the leading triangles whose
+    /// materials stop every ray, marked opaque; the other holds the rest, which
+    /// the shader accepts or skips (hardware_traversal.wgsl).
+    fn build_acceleration(&self, scene: &PackedScene) -> Result<Acceleration, String> {
+        let count = scene.triangles.len() as u32;
+        let opaque = scene.opaque_triangles;
+        let classes: Vec<(u32, u32, wgpu::AccelerationStructureGeometryFlags)> = [
+            (0, opaque, wgpu::AccelerationStructureGeometryFlags::OPAQUE),
+            (
+                opaque,
+                count - opaque,
+                // Stochastic opacity must draw once per triangle.
+                wgpu::AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION,
+            ),
+        ]
+        .into_iter()
+        .filter(|class| class.1 > 0)
+        .collect();
+        let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = classes
+            .iter()
+            .map(
+                |&(_, triangles, flags)| wgpu::BlasTriangleGeometrySizeDescriptor {
+                    vertex_format: wgpu::VertexFormat::Float32x3,
+                    vertex_count: 3 * triangles,
+                    index_format: None,
+                    index_count: None,
+                    flags,
+                },
+            )
+            .collect();
+        let positions: Vec<[f32; 3]> = scene
+            .triangles
+            .iter()
+            .flat_map(|t| [t.p0, t.p1, t.p2].map(|p| [p[0], p[1], p[2]]))
+            .collect();
+        let (acceleration, submission) = self.check(|| {
+            let vertices = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Acceleration structure vertices"),
+                    contents: bytemuck::cast_slice(&positions),
+                    usage: wgpu::BufferUsages::BLAS_INPUT,
+                });
+            let blas = self.device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("Scene triangles"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: sizes.clone(),
+                },
+            );
+            let mut tlas = self.device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some("Scene"),
+                max_instances: 1,
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            });
+            const IDENTITY: [f32; 12] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+            tlas[0] = Some(wgpu::TlasInstance::new(&blas, IDENTITY, 0, 0xff));
+            let geometries = classes
+                .iter()
+                .zip(&sizes)
+                .map(|(&(first, _, _), size)| wgpu::BlasTriangleGeometry {
+                    size,
+                    vertex_buffer: &vertices,
+                    first_vertex: 3 * first,
+                    vertex_stride: size_of::<[f32; 3]>() as u64,
+                    index_buffer: None,
+                    first_index: None,
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                })
+                .collect();
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.build_acceleration_structures(
+                [&wgpu::BlasBuildEntry {
+                    blas: &blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(geometries),
+                }],
+                [&tlas],
+            );
+            let submission = self.queue.submit([encoder.finish()]);
+            (Acceleration { _blas: blas, tlas }, submission)
+        })?;
+        self.wait(submission)?;
+        Ok(acceleration)
+    }
+
+    /// Builds the pipelines every render uses, plus photon tracing on request.
+    /// Each build holds `serial`: wgpu error scopes are shared by the whole
+    /// device, so they must not interleave with a render job's.
     fn warm(&self, photons: bool) -> Result<(), String> {
-        let serial = || self.serial.lock().map_err(|_| "GPU worker lock is unavailable");
+        let serial = || {
+            self.serial
+                .lock()
+                .map_err(|_| "GPU worker lock is unavailable")
+        };
+        let mut hardware = self.hardware.load(Ordering::Relaxed);
         let layout = {
             let _serial = serial()?;
-            self.pipeline()?.1
+            match self.pipeline(hardware) {
+                Ok((_, layout)) => layout,
+                Err(error) if hardware => {
+                    self.disable_hardware(&error);
+                    hardware = false;
+                    self.pipeline(false)?.1
+                }
+                Err(error) => return Err(error),
+            }
         };
         {
             let _serial = serial()?;
-            self.resolve_pipeline(&layout)?;
+            self.resolve_pipeline(hardware, &layout)?;
         }
         {
             let _serial = serial()?;
-            self.adaptive_pipeline(&layout)?;
+            self.adaptive_pipeline(hardware, &layout)?;
         }
         if photons {
             let _serial = serial()?;
-            self.photon_pipeline(&layout)?;
+            self.photon_pipeline(hardware, &layout)?;
         }
         Ok(())
     }
@@ -1296,20 +1531,50 @@ impl GpuContext {
             (gpu_budget_mib == 0 && triangle_bytes <= binding_limit).then_some(binding_limit);
         let finish = request.options.style_finish();
         let style_halo = finish.halo(request.size);
-        let Some(scene) = PackedScene::new(
-            &request.document,
-            &request.assets,
-            pack_budget,
-            request.denoise.active() || style_halo > 0,
-            cancel,
-        )?
-        else {
+        let pack = |hardware: bool| {
+            PackedScene::new(
+                &request.document,
+                &request.assets,
+                pack_budget,
+                request.denoise.active() || style_halo > 0,
+                hardware,
+                cancel,
+            )
+        };
+        // Ray tracing hardware needs the whole scene resident; budgets and
+        // paging keep the software BVH. A failed pipeline or build falls back.
+        let mut hardware = self.hardware.load(Ordering::Relaxed)
+            && gpu_budget_mib == 0
+            && triangle_bytes <= binding_limit
+            && !request.document.triangles.is_empty();
+        let Some(mut scene) = pack(hardware)? else {
             return Ok(());
         };
-        let (pipeline, layout) = self.pipeline()?;
+        let (pipeline, layout, acceleration) = loop {
+            let attempt = self.pipeline(hardware).and_then(|(pipeline, layout)| {
+                let acceleration = if hardware {
+                    Some(self.build_acceleration(&scene)?)
+                } else {
+                    None
+                };
+                Ok((pipeline, layout, acceleration))
+            });
+            match attempt {
+                Ok(ready) => break ready,
+                Err(error) if hardware => {
+                    self.disable_hardware(&error);
+                    hardware = false;
+                    let Some(software) = pack(false)? else {
+                        return Ok(());
+                    };
+                    scene = software;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let adaptive_pipeline = request
             .adaptive
-            .map(|_| self.adaptive_pipeline(&layout))
+            .map(|_| self.adaptive_pipeline(hardware, &layout))
             .transpose()?;
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
@@ -1370,6 +1635,10 @@ impl GpuContext {
             || scene.image_bytes > binding_limit
             || fixed_bytes + minimum > budget;
         scene.check_limits(&limits, paged)?;
+        if paged && hardware {
+            // Unreachable: hardware scenes have no budget and fit their bindings.
+            return Err("GPU scene paging requires the software BVH".into());
+        }
         let mut pages = if paged {
             if photon_capacity > 0 {
                 return Err("GPU scene paging requires CPU fallback for photon caustics".into());
@@ -1420,7 +1689,7 @@ impl GpuContext {
         let film_planes = u64::from(lanes) * lane_planes + resolve_planes + u64::from(paged);
         let film_bytes = plane_bytes * film_planes;
         let resolve_pipeline = if resolve_planes != 0 {
-            Some(self.resolve_pipeline(&layout)?)
+            Some(self.resolve_pipeline(hardware, &layout)?)
         } else {
             None
         };
@@ -1547,7 +1816,13 @@ impl GpuContext {
                         binding: 8,
                         resource: fuzz_table.as_entire_binding(),
                     },
-                ],
+                ]
+                .into_iter()
+                .chain(acceleration.as_ref().map(|a| wgpu::BindGroupEntry {
+                    binding: ACCELERATION_BINDING.binding,
+                    resource: a.tlas.as_binding(),
+                }))
+                .collect::<Vec<_>>(),
             });
             (
                 uniform,
@@ -1593,7 +1868,7 @@ impl GpuContext {
         let mut photon_settings = [0.; 4];
         let mut film_offset = 0;
         if let Some((settings, guide)) = photon_config {
-            let pipeline = self.photon_pipeline(&layout)?;
+            let pipeline = self.photon_pipeline(hardware, &layout)?;
             let mut params = parameters(request, &scene, [0; 4], 0);
             params.sampling[0] = frame_seed;
             params.photon_settings = [settings.radius, settings.thickness, settings.guiding, 0.];
@@ -2123,7 +2398,7 @@ fn parameters(
         tile: [tile[2] as u32, tile[3] as u32, sample, request.bounces],
         scene: [
             u32::from(request.denoise.active()),
-            scene.nodes.len() as u32,
+            scene.traversal_count(),
             scene.environment[0],
             scene.environment[3],
         ],
@@ -2346,6 +2621,7 @@ mod tests {
             &assets,
             Some(IMAGE_BUDGET),
             false,
+            false,
             &AtomicBool::new(false),
         )
         .unwrap()
@@ -2379,6 +2655,7 @@ mod tests {
             &assets,
             Some(IMAGE_BUDGET),
             false,
+            false,
             &AtomicBool::new(false),
         )
         .unwrap()
@@ -2394,9 +2671,16 @@ mod tests {
             );
         }
         let budget = packed.image_bytes / 2;
-        let reduced = PackedScene::new(&doc, &assets, Some(budget), false, &AtomicBool::new(false))
-            .unwrap()
-            .unwrap();
+        let reduced = PackedScene::new(
+            &doc,
+            &assets,
+            Some(budget),
+            false,
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(reduced.image_bytes, budget);
         let last = reduced.materials.last().unwrap().maps[0].info;
         assert_eq!(&last[..3], &[129 * 512, 1, 512]);
@@ -2418,6 +2702,7 @@ mod tests {
             &doc,
             &assets,
             Some(IMAGE_BUDGET),
+            false,
             false,
             &AtomicBool::new(false),
         )
@@ -2448,11 +2733,16 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     } else {
         wgpu::Limits::default()
     };
-    wgpu::Limits {
+    let limits = wgpu::Limits {
         max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
         max_buffer_size: supported.max_buffer_size,
         max_texture_array_layers: supported.max_texture_array_layers,
         max_texture_dimension_2d: supported.max_texture_dimension_2d.min(8192),
         ..baseline
+    };
+    if ray_queries(adapter) {
+        limits.using_acceleration_structure_values(supported)
+    } else {
+        limits
     }
 }
