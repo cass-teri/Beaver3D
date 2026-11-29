@@ -116,6 +116,8 @@ struct BeaverApp {
     shutter_geometry: Option<std::sync::Arc<pathtrace::motion::Geometry>>,
     preview_job: Option<render_job::RenderJob>,
     output_job: Option<render_job::RenderJob>,
+    /// Briefly retain the green completion bar while this status is current.
+    output_completion: Option<(String, std::time::Instant)>,
     sequence_export: sequence_export::PanelState,
     output_texture: Option<egui::TextureHandle>,
     output_image: Option<egui::ColorImage>,
@@ -217,6 +219,7 @@ impl BeaverApp {
             shutter_geometry: None,
             preview_job: None,
             output_job: None,
+            output_completion: None,
             sequence_export: Default::default(),
             output_texture: None,
             output_image: None,

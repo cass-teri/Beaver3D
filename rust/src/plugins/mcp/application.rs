@@ -178,7 +178,19 @@ impl BeaverApp {
                 .usd_job
                 .as_ref()
                 .and_then(|j| j.progress.lock().ok().map(|s| s.clone()));
-            out["status"] = json!({"message":self.status,"importing":self.import_in_progress(),"importProgress":import_progress,"rendering":self.output_job.as_ref().map(|j| json!({"samples":j.samples(),"backend":j.backend()})),"unsaved":self.unsaved,"projectPath":self.project_path,"warnings":self.assets.warnings,"deepAvailable":self.deep_render_available(),"layeredAvailable":self.layered_render_available()});
+            let rendering = self.output_job.as_ref().map(|job| {
+                let progress = job.progress();
+                json!({
+                    "samples": progress.samples,
+                    "target": progress.target,
+                    "progress": progress.fraction(),
+                    "backend": job.backend(),
+                    "elapsedSeconds": progress.elapsed.as_secs_f64(),
+                    "estimatedTotalSeconds": progress.estimated_total.map(|t| t.as_secs_f64()),
+                    "remainingSeconds": progress.remaining.map(|t| t.as_secs_f64()),
+                })
+            });
+            out["status"] = json!({"message":self.status,"importing":self.import_in_progress(),"importProgress":import_progress,"rendering":rendering,"unsaved":self.unsaved,"projectPath":self.project_path,"warnings":self.assets.warnings,"deepAvailable":self.deep_render_available(),"layeredAvailable":self.layered_render_available()});
             out["devices"] = json!(
                 self.render_devices
                     .iter()

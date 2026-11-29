@@ -103,21 +103,25 @@ impl BeaverApp {
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
+        let progress = self
+            .output_job
+            .as_ref()
+            .map(render_job::RenderJob::progress);
         let status = if let Some(job) = &self.output_job {
-            if self.output_cancelling {
-                "Cancelling render…".to_owned()
-            } else if job.samples() >= job.target {
-                format!("Finishing render · {}", job.backend())
-            } else {
-                format!(
-                    "Rendering · {:.0}% · {}",
-                    100. * job.samples() as f32 / job.target.max(1) as f32,
-                    job.backend()
-                )
-            }
+            render_status(progress.unwrap(), &job.backend(), self.output_cancelling)
         } else {
             self.status.clone()
         };
+        let completed = self.output_job.is_none()
+            && self
+                .output_completion
+                .as_ref()
+                .is_some_and(|(message, time)| {
+                    *message == self.status && time.elapsed() < std::time::Duration::from_secs(5)
+                });
+        if progress.is_some() || completed {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         egui::TopBottomPanel::bottom("status")
             .exact_height(34.)
             .show(ctx, |ui| {
@@ -166,6 +170,22 @@ impl BeaverApp {
                         }
                         if status.contains('\n') && ui.small_button("Copy details").clicked() {
                             ui.ctx().copy_text(status.clone());
+                        }
+                        if let Some(fraction) =
+                            progress.map(|p| p.fraction()).or(completed.then_some(1.))
+                        {
+                            let width = (ui.available_width() * 0.25).clamp(60., 150.);
+                            ui.add(
+                                egui::ProgressBar::new(fraction)
+                                    .desired_width(width)
+                                    .desired_height(18.)
+                                    .fill(progress_color(fraction))
+                                    .text(
+                                        RichText::new(format!("{:.0}%", fraction * 100.))
+                                            .color(Color32::BLACK),
+                                    ),
+                            )
+                            .on_hover_text(&status);
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let summary = status.lines().next().unwrap_or_default();
@@ -631,6 +651,167 @@ impl BeaverApp {
                 0.0001..=max,
                 default,
             );
+        }
+    }
+}
+
+pub(crate) fn format_duration(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs_f64().ceil() as u64;
+    if seconds >= 3600 {
+        format!(
+            "{}h {:02}m {:02}s",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else if seconds >= 60 {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn render_status(progress: render_job::RenderProgress, backend: &str, cancelling: bool) -> String {
+    let elapsed = format_duration(progress.elapsed);
+    if cancelling {
+        format!("Cancelling render… · {elapsed} elapsed · {backend}")
+    } else if progress.samples >= progress.target {
+        format!("Finishing render · {elapsed} elapsed · {backend}")
+    } else if let (Some(total), Some(remaining)) = (progress.estimated_total, progress.remaining) {
+        format!(
+            "Rendering · {elapsed} elapsed · ~{} remaining · Est. total ~{} · {backend}",
+            format_duration(remaining),
+            format_duration(total)
+        )
+    } else {
+        format!("Preparing render · {elapsed} elapsed · Estimating duration… · {backend}")
+    }
+}
+
+fn progress_color(fraction: f32) -> Color32 {
+    let fraction = fraction.clamp(0., 1.);
+    let (from, to, t) = if fraction <= 0.5 {
+        ([225., 75., 65.], [240., 174., 45.], fraction * 2.)
+    } else {
+        ([240., 174., 45.], [80., 190., 110.], (fraction - 0.5) * 2.)
+    };
+    let rgb: [u8; 3] = std::array::from_fn(|i| (from[i] + (to[i] - from[i]) * t).round() as u8);
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn render_progress_status_distinguishes_preparation_finishing_and_cancellation() {
+        let mut progress = render_job::RenderProgress {
+            samples: 0,
+            target: 100,
+            elapsed: Duration::from_secs(65),
+            estimated_total: None,
+            remaining: None,
+        };
+        assert!(render_status(progress, "GPU", false).contains("Estimating duration…"));
+        progress.samples = 25;
+        progress.estimated_total = Some(Duration::from_secs(260));
+        progress.remaining = Some(Duration::from_secs(195));
+        let status = render_status(progress, "GPU", false);
+        assert!(status.contains("1m 05s elapsed · ~3m 15s remaining · Est. total ~4m 20s"));
+        let status = render_status(progress, "GPU", true);
+        assert!(status.starts_with("Cancelling render…"));
+        assert!(!status.contains("remaining"));
+        progress.samples = 100;
+        let status = render_status(progress, "GPU", false);
+        assert!(status.starts_with("Finishing render"));
+        assert!(!status.contains("remaining"));
+        assert_eq!(format_duration(Duration::from_millis(1)), "1s");
+        assert_eq!(format_duration(Duration::from_secs(3661)), "1h 01m 01s");
+    }
+
+    #[test]
+    fn render_progress_worker_outcome_controls_completion_and_mcp_timing() {
+        let ctx = egui::Context::default();
+        for cancel in [false, true] {
+            let mut app = model_editor::tests::app();
+            let mut request = render_job::tests::request();
+            request.full_render = true;
+            if cancel {
+                request.samples = render_job::MAX_SAMPLES;
+            }
+            let job = render_job::RenderJob::start(request, None);
+            if cancel {
+                job.cancel();
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !job.finished() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let progress = job.progress();
+            app.output_job = Some(job);
+            let state = app
+                .mcp_application_call("get_application_state", &json!({"section":"status"}), &ctx)
+                .unwrap();
+            let rendering = &state["status"]["rendering"];
+            assert_eq!(rendering["samples"], progress.samples);
+            assert_eq!(rendering["target"], progress.target);
+            assert_eq!(rendering["elapsedSeconds"], progress.elapsed.as_secs_f64());
+            assert_eq!(rendering["progress"], progress.fraction());
+            app.poll_render(&ctx);
+            assert!(app.output_job.is_none());
+            assert_eq!(app.output_completion.is_some(), !cancel);
+            assert_eq!(app.status.starts_with("Render complete"), !cancel);
+            if cancel {
+                assert_eq!(app.status, "Render cancelled.");
+            }
+        }
+    }
+
+    #[test]
+    fn render_progress_completion_bar_expires_and_does_not_cover_later_statuses() {
+        let mut app = model_editor::tests::app();
+        app.status = "Render complete".into();
+        app.output_completion = Some((app.status.clone(), Instant::now()));
+        let ctx = egui::Context::default();
+        let draw = |app: &mut BeaverApp, width| {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.status_bar(ctx),
+            );
+            output.shapes.iter().any(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) => text.galley.job.text == "100%",
+                _ => false,
+            })
+        };
+        assert!(draw(&mut app, 1000.));
+        assert!(draw(&mut app, 600.));
+        app.status = "Importing a new scene".into();
+        assert!(!draw(&mut app, 1000.));
+        let (message, time) = app.output_completion.as_mut().unwrap();
+        app.status = message.clone();
+        *time = Instant::now() - Duration::from_secs(6);
+        assert!(!draw(&mut app, 1000.));
+    }
+
+    #[test]
+    fn render_progress_color_moves_smoothly_from_red_through_amber_to_green() {
+        assert_eq!(progress_color(0.), Color32::from_rgb(225, 75, 65));
+        assert_eq!(progress_color(0.5), Color32::from_rgb(240, 174, 45));
+        assert_eq!(progress_color(1.), Color32::from_rgb(80, 190, 110));
+        assert_eq!(progress_color(-1.), progress_color(0.));
+        assert_eq!(progress_color(2.), progress_color(1.));
+        for midpoint in [0.25, 0.75] {
+            let a = progress_color(midpoint - 0.001).to_array();
+            let b = progress_color(midpoint + 0.001).to_array();
+            assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1));
         }
     }
 }

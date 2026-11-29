@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show final-render progress in the status bar with a smooth red-to-amber-to-green bar, elapsed time, estimated total duration and time remaining. Estimate from completed samples, include preparation time, and keep finishing/cancellation explicit. Briefly retain the green bar on success and expose timing through MCP application status.
+
 - Press F12 to render the scene with the current Output settings, as the **Render** button does. It does nothing while a render is running or a scene is importing.
 
 - Stop side panels from widening on every repaint, which undid narrowing resizes. The settings search row's clear button no longer overflows its dock.

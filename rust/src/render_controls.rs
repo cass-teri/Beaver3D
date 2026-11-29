@@ -1190,6 +1190,7 @@ impl BeaverApp {
         let Some(job) = &self.output_job else { return };
         if job.finished() {
             let job = self.output_job.take().unwrap();
+            self.output_completion = None;
             self.output_cancelling = false;
             self.output_progress = None;
             match (job.outcome(), job.take_final_image()) {
@@ -1202,10 +1203,12 @@ impl BeaverApp {
                         self.load_export_sequence(directory);
                     }
                     self.status = format!(
-                        "Render complete ({} samples / {})",
+                        "Render complete ({} samples / {} / {})",
                         job.samples(),
-                        job.backend()
+                        job.backend(),
+                        crate::workspace::format_duration(job.progress().elapsed)
                     );
+                    self.output_completion = Some((self.status.clone(), Instant::now()));
                 }
                 (outcome, _) => {
                     self.output_texture = None;

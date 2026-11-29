@@ -135,6 +135,8 @@ impl Request {
 }
 
 struct State {
+    started: Instant,
+    elapsed: Mutex<Option<Duration>>,
     backend: Mutex<String>,
     cancel: AtomicBool,
     finished: AtomicBool,
@@ -195,6 +197,37 @@ pub struct RenderJob {
     pub target: u32,
     pub(crate) sequence_directory: Option<PathBuf>,
 }
+
+/// Sample-based wall-clock estimate, including preparation. Finishing work such
+/// as denoising and file encoding has no sample count and cannot be estimated.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RenderProgress {
+    pub samples: u32,
+    pub target: u32,
+    pub elapsed: Duration,
+    pub estimated_total: Option<Duration>,
+    pub remaining: Option<Duration>,
+}
+
+impl RenderProgress {
+    fn new(samples: u32, target: u32, elapsed: Duration) -> Self {
+        let samples = samples.min(target);
+        let estimated_total = (samples > 0 && samples < target)
+            .then(|| elapsed.mul_f64(f64::from(target) / f64::from(samples)));
+        Self {
+            samples,
+            target,
+            elapsed,
+            estimated_total,
+            remaining: estimated_total.map(|total| total.saturating_sub(elapsed)),
+        }
+    }
+
+    pub(crate) fn fraction(self) -> f32 {
+        self.samples as f32 / self.target.max(1) as f32
+    }
+}
+
 impl RenderJob {
     pub(crate) fn start_sequence(
         mut request: Request,
@@ -279,6 +312,8 @@ impl RenderJob {
 
     fn start_worker(request: Request, context: Option<Context>, export: Option<Export>) -> Self {
         let state = Arc::new(State {
+            started: Instant::now(),
+            elapsed: Mutex::new(None),
             backend: Mutex::new(if request.info.is_some() {
                 "Info Channel (CPU)".into()
             } else if request.options.transport.spectrum != Spectrum::Rgb {
@@ -352,6 +387,7 @@ impl RenderJob {
                     )
                 });
                 *state.outcome.lock().unwrap() = Some(outcome);
+                *state.elapsed.lock().unwrap() = Some(state.started.elapsed());
                 state.finished.store(true, Ordering::Release);
                 if let Some(ctx) = context {
                     ctx.request_repaint();
@@ -359,6 +395,7 @@ impl RenderJob {
             });
         if let Err(error) = spawn {
             *job.state.outcome.lock().unwrap() = Some(Outcome::Failed(error.to_string()));
+            *job.state.elapsed.lock().unwrap() = Some(job.state.started.elapsed());
             job.state.finished.store(true, Ordering::Release);
         }
         job
@@ -375,6 +412,15 @@ impl RenderJob {
     pub fn samples(&self) -> u32 {
         self.state.completed_samples.load(Ordering::Relaxed)
             + self.state.samples.load(Ordering::Relaxed)
+    }
+    pub(crate) fn progress(&self) -> RenderProgress {
+        let elapsed = self
+            .state
+            .elapsed
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| self.state.started.elapsed());
+        RenderProgress::new(self.samples(), self.target, elapsed)
     }
     pub fn take_image(&self) -> Option<RenderImages> {
         self.state.image.lock().unwrap().take()
@@ -1490,6 +1536,40 @@ pub(crate) fn write_png_with_alpha(
 pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
+    #[test]
+    fn render_progress_estimates_total_and_remaining_wall_time() {
+        let progress = RenderProgress::new(25, 100, Duration::from_secs(30));
+        assert_eq!(progress.fraction(), 0.25);
+        assert_eq!(progress.estimated_total, Some(Duration::from_secs(120)));
+        assert_eq!(progress.remaining, Some(Duration::from_secs(90)));
+        // Aggregated sequence/layer samples estimate the whole job.
+        let progress = RenderProgress::new(300, 400, Duration::from_secs(90));
+        assert_eq!(progress.fraction(), 0.75);
+        assert_eq!(progress.remaining, Some(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn render_progress_does_not_guess_preparation_or_finishing_time() {
+        for (samples, target, fraction) in
+            [(0, 100, 0.), (100, 100, 1.), (120, 100, 1.), (0, 0, 0.)]
+        {
+            let progress = RenderProgress::new(samples, target, Duration::from_secs(10));
+            assert_eq!(progress.fraction(), fraction);
+            assert_eq!(progress.estimated_total, None);
+            assert_eq!(progress.remaining, None);
+        }
+    }
+
+    #[test]
+    fn render_progress_freezes_elapsed_time_when_the_worker_finishes() {
+        let job = RenderJob::start(request(), None);
+        wait(&job);
+        let progress = job.progress();
+        assert_eq!(progress.fraction(), 1.);
+        assert!(progress.elapsed > Duration::ZERO);
+        assert_eq!(job.progress().elapsed, progress.elapsed);
+    }
+
     #[test]
     fn fbx_sequences_save_distinct_frames_in_png_and_linear_exr() {
         for exr in [false, true] {

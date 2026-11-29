@@ -40,6 +40,10 @@ never configure a client to keep a Cargo output executable running.
 Imports, renders, animation evaluation and sequence encoding are asynchronous.
 Acceptance of a start command means the job started, not that its output is ready.
 Poll application state until the job ends and check its status/error message.
+For renders, `status.rendering` includes `samples`, `target`, `progress` (0–1),
+`backend`, `elapsedSeconds`, `estimatedTotalSeconds` and `remainingSeconds`.
+Estimates use completed samples and wall time including preparation; both estimates
+are null before the first sample and during finishing, whose cost is unknown.
 Do not infer a hang merely from zero samples during scene preparation.
 
 USD import retains cameras even when their geometry visibility is invisible. An

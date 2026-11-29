@@ -1,5 +1,12 @@
 # Renderer roadmap
 
+## Render status
+
+- [x] Show estimated render duration and a red-to-amber-to-green status bar.
+  - [x] Add elapsed time, sample-based total/remaining estimates and explicit preparation, finishing and cancellation states for final renders, including sequences and layered exports. Retain a green bar briefly after successful completion and expose timing through MCP.
+  - [x] Pass seven focused progress checks and all 27 render-job regressions (31 distinct tests), build the Windows release and refresh the worktree's stable MCP bridge. Relaunch the worktree build to see the new UI; the running app was left unchanged.
+  - [x] Integrate into main alongside the existing shader-status and send controls, preserving prior edits and staging. Pass all 31 distinct progress/render-job checks; build the normal Windows release and refresh main's stable MCP bridge.
+
 ## SpaceMouse navigation
 
 - [ ] Match Fermium-Ooze's SpaceMouse control directions and free flight.
