@@ -1,5 +1,6 @@
 //! Hidden-line wireframe drawn over the 3D view: the rebuilt mesh, or before
 //! a rebuild the model's own triangles, so the source topology can be seen.
+//! Auto UV draws only a mesh's UV seams the same way, in their own colour.
 //!
 //! The mesh's triangles are rasterized into a depth buffer at the view's
 //! pixel resolution, and its edges are drawn as antialiased lines into an
@@ -34,6 +35,8 @@ use std::{
 
 /// Premultiplied line color.
 const COLOR: [f32; 4] = [112., 172., 186., 220.];
+/// Premultiplied color of UV seams.
+const SEAM_COLOR: [f32; 4] = [232., 150., 72., 235.];
 /// Meshes with up to this many triangles and edges together are prepared and
 /// drawn immediately, as long as that stays quick; larger ones on background
 /// threads.
@@ -67,6 +70,8 @@ fn threads() -> usize {
 /// Edges and triangles over welded vertices.
 struct Topology {
     edges: Vec<[u32; 2]>,
+    /// Premultiplied color the edges are drawn in.
+    color: [f32; 4],
     triangles: Vec<[u32; 3]>,
     vertices: usize,
     /// For a model's own triangles: the welded vertex of each corner of the
@@ -78,6 +83,7 @@ impl Topology {
     fn rebuilt(mesh: &Mesh) -> Self {
         Self {
             edges: mesh.edges(),
+            color: COLOR,
             triangles: mesh
                 .polygons
                 .iter()
@@ -116,6 +122,7 @@ impl Topology {
         let edges = edges_without_diagonals(&pos, &triangles);
         Self {
             edges,
+            color: COLOR,
             triangles,
             vertices: pos.len(),
             corners,
@@ -304,6 +311,17 @@ impl Wireframe {
     pub(super) fn rebuilt(mesh: &Arc<Mesh>) -> Self {
         let mut wireframe = Self::with(Shape::Rebuilt(mesh.clone()));
         wireframe.topology = Some(Arc::new(Topology::rebuilt(mesh)));
+        wireframe
+    }
+
+    /// Only the UV seams of rebuilt `mesh`: edges whose two sides have
+    /// different UVs, and open edges.
+    pub(super) fn seams(mesh: &Arc<Mesh>) -> Self {
+        let mut wireframe = Self::with(Shape::Rebuilt(mesh.clone()));
+        let mut topology = Topology::rebuilt(mesh);
+        topology.edges = seam_edges(mesh);
+        topology.color = SEAM_COLOR;
+        wireframe.topology = Some(Arc::new(topology));
         wireframe
     }
 
@@ -581,6 +599,41 @@ impl Wireframe {
     }
 }
 
+/// Edges of `mesh` where the UVs on either side differ, or that only one
+/// polygon has.
+fn seam_edges(mesh: &Mesh) -> Vec<[u32; 2]> {
+    // Each side's edge, lower vertex first, with the UVs at its two ends.
+    let mut sides: Vec<(u64, [u32; 4])> = Vec::with_capacity(mesh.polygons.len() * 4);
+    for polygon in &mesh.polygons {
+        let n = polygon.sides as usize;
+        for i in 0..n {
+            let (a, b) = (polygon.vertices[i], polygon.vertices[(i + 1) % n]);
+            let (ua, ub) = (polygon.corners[i].uv, polygon.corners[(i + 1) % n].uv);
+            let (low, high, ul, uh) = if a < b {
+                (a, b, ua, ub)
+            } else {
+                (b, a, ub, ua)
+            };
+            let key = (u64::from(low) << 32) | u64::from(high);
+            sides.push((key, [ul[0], ul[1], uh[0], uh[1]].map(f32::to_bits)));
+        }
+    }
+    sides.sort_unstable_by_key(|s| s.0);
+    let mut seams = Vec::new();
+    let mut run = 0;
+    while run < sides.len() {
+        let end = (run..sides.len())
+            .find(|&k| sides[k].0 != sides[run].0)
+            .unwrap_or(sides.len());
+        if end - run != 2 || sides[run].1 != sides[run + 1].1 {
+            let key = sides[run].0;
+            seams.push([(key >> 32) as u32, key as u32]);
+        }
+        run = end;
+    }
+    seams
+}
+
 fn members(doc: &Document, model: u64) -> Vec<bool> {
     let mut member = vec![false; doc.materials.len()];
     for s in rebuilt::model_slots(doc, model) {
@@ -796,7 +849,7 @@ fn render(request: &Request, cancel: &AtomicBool) -> Option<Drawn> {
                             return;
                         }
                         let cell = &mut out[(y as usize - y0) * width + x as usize];
-                        for (c, value) in cell.iter_mut().zip(COLOR) {
+                        for (c, value) in cell.iter_mut().zip(topology.color) {
                             *c = (*c).max((value * coverage).round() as u8);
                         }
                     };

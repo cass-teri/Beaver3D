@@ -1,0 +1,153 @@
+#usda 1.0
+(
+    doc = """Optional artistic reconstruction of the bottle in Arnold's title image.
+Copy this file beside ShdrPlygrnd_OpenPBR.usda and open it instead. This is an
+explicit material replacement, not a recovered Maya network or a renderer fix.
+The source textures and all other materials remain unchanged. See README.md."""
+    defaultPrim = "World"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+    subLayers = [@./ShdrPlygrnd_OpenPBR.usda@]
+)
+
+over "World"
+{
+    over "Looks"
+    {
+        over "bottle"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/bottle/ArnoldBottleSurface.outputs:out>
+
+            def Shader "ArnoldBottleSurface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (1, 1, 1) (colorSpace = "lin_rec709")
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 1
+                color3f inputs:specular_color = (0.521, 0.521, 0.521) (colorSpace = "lin_rec709")
+                float inputs:specular_ior = 1.1
+                float inputs:specular_roughness.connect = </World/Looks/bottle/ArnoldBottleRoughness.outputs:out>
+                float inputs:specular_roughness_anisotropy = 0.5
+                float inputs:transmission_weight.connect = </World/Looks/bottle/ArnoldBottleTransmission.outputs:out>
+                color3f inputs:transmission_color = (0.75, 1, 0.7) (colorSpace = "lin_rec709")
+                float inputs:transmission_depth = 0.001
+                float inputs:transmission_dispersion_scale = 0
+                float inputs:coat_weight.connect = </World/Looks/bottle/ArnoldBottleCoat.outputs:out>
+                color3f inputs:coat_color = (0.86624205, 1, 0.86624205) (colorSpace = "lin_rec709")
+                float inputs:coat_ior = 1.5
+                float inputs:coat_roughness = 0.33
+                float inputs:coat_roughness_anisotropy = 0
+                float inputs:fuzz_weight.connect = </World/Looks/bottle/ArnoldBottleFuzz.outputs:out>
+                color3f inputs:fuzz_color = (0.45, 0.45, 0.45) (colorSpace = "lin_rec709")
+                float inputs:fuzz_roughness = 0.8
+                bool inputs:geometry_thin_walled = 1
+                float inputs:geometry_opacity = 0.62536025
+                vector3f inputs:geometry_normal.connect = </World/Looks/bottle/ArnoldBottleNormal.outputs:out>
+                token outputs:out
+            }
+
+            def Shader "ArnoldBottleUV"
+            {
+                uniform token info:id = "ND_geompropvalue_vector2"
+                string inputs:geomprop = "st"
+                float2 outputs:out
+            }
+            def Shader "ArnoldBottleTrans"
+            {
+                uniform token info:id = "ND_image_float"
+                asset inputs:file = @./textures/bottle_MAT_Trans.<UDIM>.png@ (colorSpace = "raw")
+                float2 inputs:texcoord.connect = </World/Looks/bottle/ArnoldBottleUV.outputs:out>
+                float outputs:out
+            }
+            def Shader "ArnoldBottleCoat"
+            {
+                uniform token info:id = "ND_image_float"
+                asset inputs:file = @./textures/bottle_MAT_CoatOpac.<UDIM>.png@ (colorSpace = "raw")
+                float2 inputs:texcoord.connect = </World/Looks/bottle/ArnoldBottleUV.outputs:out>
+                float outputs:out
+            }
+            def Shader "ArnoldBottleTransmission"
+            {
+                uniform token info:id = "ND_multiply_float"
+                float inputs:in1.connect = </World/Looks/bottle/ArnoldBottleTrans.outputs:out>
+                float inputs:in2 = 1.06
+                float outputs:out
+            }
+            def Shader "ArnoldBottleScratch"
+            {
+                uniform token info:id = "ND_image_float"
+                asset inputs:file = @./textures/bottle_MAT_Roughness.<UDIM>.png@ (colorSpace = "raw")
+                float2 inputs:texcoord.connect = </World/Looks/bottle/ArnoldBottleUV.outputs:out>
+                float outputs:out
+            }
+            def Shader "ArnoldBottleRoughness"
+            {
+                uniform token info:id = "ND_remap_float"
+                float inputs:in.connect = </World/Looks/bottle/ArnoldBottleScratch.outputs:out>
+                float inputs:inlow = 0
+                float inputs:inhigh = 1
+                float inputs:outlow = 0.07
+                float inputs:outhigh = 1
+                float outputs:out
+            }
+            def Shader "ArnoldBottleFuzz"
+            {
+                uniform token info:id = "ND_power_float"
+                float inputs:in1.connect = </World/Looks/bottle/ArnoldBottleScratch.outputs:out>
+                float inputs:in2 = 1.4285714
+                float outputs:out
+            }
+
+            # The shipped normal map already includes the bottle ribs. Preserve
+            # its DirectX-to-OpenGL green flip instead of adding the height twice.
+            def Shader "ArnoldBottleNormalImage"
+            {
+                uniform token info:id = "ND_image_vector3"
+                asset inputs:file = @./textures/bottle_MAT_Normal.<UDIM>.png@ (colorSpace = "raw")
+                float2 inputs:texcoord.connect = </World/Looks/bottle/ArnoldBottleUV.outputs:out>
+                vector3f outputs:out
+            }
+            def Shader "ArnoldBottleRed"
+            {
+                uniform token info:id = "ND_extract_vector3"
+                vector3f inputs:in.connect = </World/Looks/bottle/ArnoldBottleNormalImage.outputs:out>
+                int inputs:index = 0
+                float outputs:out
+            }
+            def Shader "ArnoldBottleGreen"
+            {
+                uniform token info:id = "ND_extract_vector3"
+                vector3f inputs:in.connect = </World/Looks/bottle/ArnoldBottleNormalImage.outputs:out>
+                int inputs:index = 1
+                float outputs:out
+            }
+            def Shader "ArnoldBottleBlue"
+            {
+                uniform token info:id = "ND_extract_vector3"
+                vector3f inputs:in.connect = </World/Looks/bottle/ArnoldBottleNormalImage.outputs:out>
+                int inputs:index = 2
+                float outputs:out
+            }
+            def Shader "ArnoldBottleFlipGreen"
+            {
+                uniform token info:id = "ND_invert_float"
+                float inputs:in.connect = </World/Looks/bottle/ArnoldBottleGreen.outputs:out>
+                float outputs:out
+            }
+            def Shader "ArnoldBottleNormalRGB"
+            {
+                uniform token info:id = "ND_combine3_vector3"
+                float inputs:in1.connect = </World/Looks/bottle/ArnoldBottleRed.outputs:out>
+                float inputs:in2.connect = </World/Looks/bottle/ArnoldBottleFlipGreen.outputs:out>
+                float inputs:in3.connect = </World/Looks/bottle/ArnoldBottleBlue.outputs:out>
+                vector3f outputs:out
+            }
+            def Shader "ArnoldBottleNormal"
+            {
+                uniform token info:id = "ND_normalmap_vector3"
+                vector3f inputs:in.connect = </World/Looks/bottle/ArnoldBottleNormalRGB.outputs:out>
+                vector3f outputs:out
+            }
+        }
+    }
+}

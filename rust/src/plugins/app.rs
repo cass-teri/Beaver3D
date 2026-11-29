@@ -296,6 +296,68 @@ mod tests {
     }
 
     #[test]
+    fn auto_uv_panel_renders_and_shows_its_result() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        crate::panel_icons::install(&ctx);
+        let id = PluginId::parse(super::super::auto_uv::MANIFEST.id).unwrap();
+        app.set_plugin_enabled(&ctx, id, true);
+        let frame = |app: &mut BeaverApp| {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 1200.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.update_plugins(ctx);
+                    app.panel_docks(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rect = ui.max_rect();
+                        app.draw_plugin_overlays(ui, rect);
+                    });
+                },
+            );
+            texts(&output.shapes)
+        };
+        frame(&mut app);
+        let shown = frame(&mut app);
+        for label in [
+            "Auto UV",
+            "Unwrap UVs",
+            "Chart angle",
+            "Show seams",
+            "Per material",
+        ] {
+            assert!(
+                shown.iter().any(|t| t.contains(label)),
+                "{label}: {shown:?}"
+            );
+        }
+        assert!(!shown.iter().any(|t| t == "RESULT"), "{shown:?}");
+        // Unwrap through MCP's route into the plugin, then the result shows.
+        let model = crate::models::all(&app.doc)[0].id;
+        app.mcp_plugin(
+            "start",
+            &serde_json::json!({"id": "auto_uv", "model": model}),
+            &ctx,
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        while app.doc.rebuilt.is_empty() {
+            assert!(started.elapsed().as_secs() < 60, "unwrapping timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            frame(&mut app);
+        }
+        let shown = frame(&mut app);
+        assert!(shown.iter().any(|t| t == "RESULT"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Export…"), "{shown:?}");
+        assert!(app.status.starts_with("Unwrapped"), "{}", app.status);
+    }
+
+    #[test]
     fn enabling_a_plugin_adds_and_reveals_its_panel() {
         let mut app = app();
         let ctx = egui::Context::default();

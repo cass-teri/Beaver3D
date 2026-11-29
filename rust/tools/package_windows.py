@@ -95,6 +95,8 @@ def main():
     copy(ROOT / 'vendor/glm/LICENSE', stage / 'licenses/GLM.txt')
     copy(ROOT / 'vendor/openpbr/LICENSE', stage / 'licenses/OpenPBR.txt')
     copy(ROOT / 'presets/OpenPBR-Playground-Final.json', stage / 'presets/OpenPBR-Playground-Final.json')
+    for name in ('OpenPBR-Playground-ArnoldCamera.usda', 'OpenPBR-Playground-ArnoldBottle.usda'):
+        copy(ROOT / 'presets' / name, stage / 'presets' / name)
     copy(ROOT / 'presets/README.md', stage / 'presets/README.md')
     # App-local Microsoft CRT: no machine-wide redistributable install or elevation.
     for path in args.vc_runtime.glob('*.dll'):

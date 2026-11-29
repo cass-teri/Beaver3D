@@ -5,15 +5,15 @@
 //! UVs and transform. The original is kept in the document (and so in saved
 //! projects) until Revert restores it. Running again always starts from the
 //! original, so settings can be tuned without compounding. Animated models
-//! keep their animation: every pose is carried onto the rebuilt surface.
+//! keep their animation: every pose is carried onto the rebuilt surface. The
+//! result exports as USD or OBJ with its quads (see [`super::mesh_export`]).
 
 mod field;
-mod overlay;
-mod remesh;
+pub(super) mod remesh;
 mod spatial;
 mod symmetry;
 
-use super::{Host, Manifest, Plugin, ViewportView};
+use super::{Host, Manifest, Plugin, ViewportView, mesh_export, wireframe::Wireframe};
 use crate::{
     document::*,
     models,
@@ -28,8 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io::Write as _,
-    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -224,7 +222,7 @@ struct Retopology {
     valid: Vec<u64>,
     /// The model whose wireframe is drawn.
     shown: Option<u64>,
-    wireframe: Option<overlay::Wireframe>,
+    wireframe: Option<Wireframe>,
 }
 
 fn find_model(doc: &Document, id: u64) -> Option<models::Model> {
@@ -325,10 +323,12 @@ impl Retopology {
         );
     }
 
+    /// The model's rebuilt record, if Auto Retopology made it (rather than
+    /// Auto UV alone) and it still matches the model.
     fn record<'a>(&self, doc: &'a Document, id: u64) -> Option<&'a Rebuilt> {
         self.valid
             .contains(&id)
-            .then(|| doc.rebuilt.iter().find(|r| r.model == id))
+            .then(|| doc.rebuilt.iter().find(|r| r.model == id && r.remeshed))
             .flatten()
     }
 
@@ -513,6 +513,8 @@ impl Retopology {
             binding: binding.map(Arc::new),
             summary,
             seconds,
+            remeshed: true,
+            unwrap: None,
             posed: None,
             decoded: Default::default(),
         };
@@ -551,104 +553,21 @@ impl Retopology {
         let (Some(record), Some(now)) = (self.record(doc, id), find_model(doc, id)) else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Wavefront OBJ", &["obj"])
-            .set_file_name(format!("{} retopo.obj", now.name))
-            .save_file()
-        else {
+        let Some(path) = mesh_export::dialog(&now.name, "retopo") else {
             return;
         };
-        let names: Vec<String> = rebuilt::model_slots(doc, id)
-            .iter()
-            .map(|&s| {
-                doc.materials[s]["name"]
-                    .as_str()
-                    .unwrap_or("Surface")
-                    .to_owned()
-            })
-            .collect();
-        match write_obj(
-            &path,
-            &record.mesh,
-            &record.positions(&now),
-            &now.name,
-            &names,
-        ) {
-            Ok(()) => host.set_status(format!("Exported {}", path.display())),
-            Err(error) => self.message = Some(format!("Could not export OBJ: {error}")),
+        let positions = record.positions(&now);
+        let tool = format!("{} {}", MANIFEST.name, MANIFEST.version);
+        let export = mesh_export::Export::of(doc, record, &now, &positions, &tool);
+        match mesh_export::save(&export, &path, true) {
+            Ok(notes) => host.set_status(
+                format!("Exported {}. {notes}", path.display())
+                    .trim_end()
+                    .to_owned(),
+            ),
+            Err(error) => self.message = Some(format!("Could not export: {error}")),
         }
     }
-}
-
-/// Polygonal OBJ with per-corner UVs and normals, grouped by material.
-/// `materials` names the mesh's (model-relative) material slots.
-fn write_obj(
-    path: &Path,
-    mesh: &Mesh,
-    positions: &[V3],
-    name: &str,
-    materials: &[String],
-) -> std::io::Result<()> {
-    let clean = |s: &str| -> String {
-        let s: String = s
-            .chars()
-            .map(|c| if c.is_whitespace() { '_' } else { c })
-            .collect();
-        if s.is_empty() { "Surface".into() } else { s }
-    };
-    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
-    writeln!(out, "# Beaver3D Auto Retopology {}", MANIFEST.version)?;
-    writeln!(out, "o {}", clean(name))?;
-    for p in positions {
-        writeln!(out, "v {} {} {}", p[0], p[1], p[2])?;
-    }
-    let mut uvs: HashMap<[u32; 2], usize> = HashMap::new();
-    let mut normals: HashMap<[u32; 3], usize> = HashMap::new();
-    let mut corners: Vec<(usize, usize)> = Vec::new();
-    for polygon in &mesh.polygons {
-        for corner in &polygon.corners[..polygon.sides as usize] {
-            let next = uvs.len() + 1;
-            let uv = *uvs.entry(corner.uv.map(f32::to_bits)).or_insert_with(|| {
-                let _ = writeln!(out, "vt {} {}", corner.uv[0], corner.uv[1]);
-                next
-            });
-            let next = normals.len() + 1;
-            let normal = *normals
-                .entry(corner.normal.map(f32::to_bits))
-                .or_insert_with(|| {
-                    let n = corner.normal;
-                    let _ = writeln!(out, "vn {} {} {}", n[0], n[1], n[2]);
-                    next
-                });
-            corners.push((uv, normal));
-        }
-    }
-    let mut order: Vec<usize> = (0..mesh.polygons.len()).collect();
-    order.sort_by_key(|&i| mesh.polygons[i].material);
-    let mut offsets = Vec::with_capacity(mesh.polygons.len());
-    let mut offset = 0;
-    for polygon in &mesh.polygons {
-        offsets.push(offset);
-        offset += polygon.sides as usize;
-    }
-    let mut current = None;
-    for i in order {
-        let polygon = &mesh.polygons[i];
-        if current != Some(polygon.material) {
-            current = Some(polygon.material);
-            let name = materials
-                .get(polygon.material)
-                .map_or("Surface".into(), |n| clean(n));
-            writeln!(out, "usemtl {name}")?;
-        }
-        write!(out, "f")?;
-        for (c, &v) in polygon.vertices().iter().enumerate() {
-            let (uv, normal) = corners[offsets[i] + c];
-            write!(out, " {}/{uv}/{normal}", v + 1)?;
-        }
-        writeln!(out)?;
-    }
-    out.flush()
 }
 
 impl Plugin for Retopology {
@@ -686,39 +605,28 @@ impl Plugin for Retopology {
                 if self.job.is_some() {
                     return Err("Cancel retopology first.".into());
                 }
+                if self.record(host.document(), id).is_none()
+                    && !rebuilt::find(host.document(), id).is_some_and(|r| r.remeshed)
+                {
+                    return Err("The model has not been retopologized.".into());
+                }
                 host.revert_rebuilt(id)?;
                 self.checked = (0, 0, 0);
             }
             "export" => {
                 let output = path(args, "path")?;
-                if output.extension().and_then(|s| s.to_str()) != Some("obj") {
-                    return Err("Use an .obj output path.".into());
-                }
-                let record = self
-                    .record(host.document(), id)
+                mesh_export::Format::of(&output)?;
+                let doc = host.document();
+                let record = rebuilt::find(doc, id)
+                    .filter(|r| r.remeshed)
                     .ok_or("Model has no rebuilt mesh to export.")?;
-                let names = rebuilt::model_slots(host.document(), id)
-                    .iter()
-                    .map(|&i| {
-                        host.document().materials[i]["name"]
-                            .as_str()
-                            .unwrap_or("Surface")
-                            .to_owned()
-                    })
-                    .collect::<Vec<_>>();
-                let temp = tempfile::NamedTempFile::new_in(
-                    output.parent().ok_or("Output parent required.")?,
-                )
-                .map_err(|e| e.to_string())?;
-                write_obj(
-                    temp.path(),
-                    &record.mesh,
-                    &record.positions(&model),
-                    &model.name,
-                    &names,
-                )
-                .map_err(|e| e.to_string())?;
-                temp.persist_noclobber(&output).map_err(|e| e.to_string())?;
+                let positions = record.positions(&model);
+                let tool = format!("{} {}", MANIFEST.name, MANIFEST.version);
+                let export = mesh_export::Export::of(doc, record, &model, &positions, &tool);
+                let notes = mesh_export::save(&export, &output, false)?;
+                let mut state = self.state();
+                state["exported"] = notes.into();
+                return Ok(state);
             }
             _ => return Err("Unknown retopology action.".into()),
         }
@@ -946,6 +854,19 @@ impl Plugin for Retopology {
                 self.cancel();
             }
         } else if let Some((model, ..)) = &target
+            && rebuilt::find(host.document(), model.id).is_some_and(|r| !r.remeshed)
+        {
+            ui.label(
+                RichText::new(
+                    "Retopologizing starts from the original model and replaces its Auto UV \
+                     layout. Unwrap it again afterwards.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+        if self.job.is_none()
+            && let Some((model, ..)) = &target
             && controls::action(
                 ui,
                 !host.busy(),
@@ -983,10 +904,15 @@ impl Plugin for Retopology {
                 .small()
                 .weak(),
             );
+            if record.unwrap.is_some() {
+                ui.label(RichText::new("UVs laid out by Auto UV").small().weak());
+            }
             ui.add_enabled_ui(self.job.is_none() && !host.busy(), |ui| {
                 ui.columns(2, |columns| {
-                    if controls::button(&mut columns[0], "Export OBJ…")
-                        .on_hover_text("Save the result with its quads, UVs and normals")
+                    if controls::button(&mut columns[0], "Export…")
+                        .on_hover_text(
+                            "Save the result with its quads, UVs and normals as USD, or OBJ",
+                        )
                         .clicked()
                     {
                         export = Some(model.id);
@@ -1026,7 +952,7 @@ impl Plugin for Retopology {
                     .as_ref()
                     .is_some_and(|w| w.shows_rebuilt(&record.mesh))
                 {
-                    self.wireframe = Some(overlay::Wireframe::rebuilt(&record.mesh));
+                    self.wireframe = Some(Wireframe::rebuilt(&record.mesh));
                 }
                 if let Some(wireframe) = &mut self.wireframe {
                     wireframe.draw_rebuilt(painter, view, record, &now);
@@ -1038,7 +964,7 @@ impl Plugin for Retopology {
                     .as_ref()
                     .is_some_and(|w| w.shows_source(view.doc, id))
                 {
-                    self.wireframe = Some(overlay::Wireframe::source(view.doc, id));
+                    self.wireframe = Some(Wireframe::source(view.doc, id));
                 }
                 if let Some(wireframe) = &mut self.wireframe {
                     wireframe.draw_source(painter, view, &now);
@@ -1558,12 +1484,16 @@ mod tests {
         let result = remesh::tests::run(&cube, &remesh::tests::guided(200, 0.5)).mesh;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cube.obj");
-        let names = [
-            "Side X".to_owned(),
-            "Side Y".to_owned(),
-            "Side Z".to_owned(),
-        ];
-        write_obj(&path, &result, &result.positions, "Cube model", &names).unwrap();
+        let materials =
+            ["Side X", "Side Y", "Side Z"].map(|name| material(name, [0.5; 3], 0., 0.5));
+        let export = mesh_export::Export {
+            name: "Cube model",
+            mesh: &result,
+            positions: &result.positions,
+            materials: materials.iter().collect(),
+            tool: "Auto Retopology",
+        };
+        mesh_export::write_obj(&path, &export).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("o Cube_model"));
         for name in ["usemtl Side_X", "usemtl Side_Y", "usemtl Side_Z"] {

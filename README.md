@@ -30,7 +30,7 @@ Scene and reference artwork by Nikie Monteleone, from the [OpenPBR Shader Playgr
 - Progressive CPU/GPU path tracing, denoising, render regions, and renderer presets.
 - PNG and OpenEXR output, rendering passes, and a Painted Cinema look.
 - Portable `.beaver` projects and a dockable desktop workspace.
-- Plugins: Auto Retopology rebuilds models as clean quads or triangles, and MCP Server lets Claude and OpenAI Codex adjust settings, render and compare against a reference.
+- Plugins: Auto Retopology rebuilds models as clean quads or triangles, Auto UV unwraps them into packed, low-stretch UV charts, and both export the result as USD or OBJ. MCP Server lets Claude and OpenAI Codex adjust settings, render and compare against a reference.
 
 See the [application guide](rust/README.md) for feature details and limitations, the [MCP workflow guide](docs/MCP.md) for controlling the app without desktop input, the [roadmap](GOAL.md) for planned work, and the [changelog](CHANGELOG.md) for release notes.
 

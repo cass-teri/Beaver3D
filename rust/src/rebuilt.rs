@@ -1,4 +1,5 @@
-//! Models rebuilt by a tool such as Auto Retopology, kept with what they replaced.
+//! Models rebuilt by a tool such as Auto Retopology or Auto UV, kept with what
+//! they replaced.
 //!
 //! A [`Rebuilt`] record lives in the document, so it is saved with the project:
 //! - the model's original triangles, so the rebuild can be undone after the
@@ -6,7 +7,11 @@
 //! - the rebuilt polygons, so quads survive for export and display;
 //! - for an animated model, where each rebuilt vertex sits on the original
 //!   surface. Every pose the animation evaluates is carried onto the rebuilt
-//!   surface through that binding (see [`pose`]).
+//!   surface through that binding (see [`pose`]);
+//! - when Auto UV laid out the mesh's UVs, the UVs it replaced (see [`Unwrap`]).
+//!
+//! A record made by Auto UV alone keeps the model's own topology: its mesh is
+//! the original welded into polygons, with new UVs.
 //!
 //! Material slots inside a record are positions in the model's own slot list,
 //! so records stay valid when other models' slots are added or removed.
@@ -111,7 +116,7 @@ impl Mesh {
     /// Corner indices of the render triangles: quads split along their
     /// shorter diagonal in the stored positions, so every pose of an animated
     /// model splits each quad the same way.
-    fn split(&self, polygon: &Polygon) -> &'static [usize] {
+    pub(crate) fn split(&self, polygon: &Polygon) -> &'static [usize] {
         if polygon.sides == 3 {
             return &[0, 1, 2];
         }
@@ -274,12 +279,40 @@ pub(crate) struct Rebuilt {
     /// One-line description shown by the tool, such as "4,820 quads".
     pub(crate) summary: String,
     pub(crate) seconds: f32,
+    /// Whether Auto Retopology made the mesh. False when it is the model's
+    /// own topology, kept only to carry new UVs.
+    #[serde(default = "remeshed")]
+    pub(crate) remeshed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unwrap: Option<Unwrap>,
     /// Rebuilt vertex positions for the current pose of an animated model.
     #[serde(skip)]
     pub(crate) posed: Option<Arc<Vec<V3>>>,
     /// The original, decoded once for posing an animated model.
     #[serde(skip)]
     pub(crate) decoded: std::sync::OnceLock<Option<Arc<Decoded>>>,
+}
+
+/// Records saved before Auto UV existed were all made by Auto Retopology.
+fn remeshed() -> bool {
+    true
+}
+
+/// How Auto UV laid out a record's UVs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Unwrap {
+    /// One-line description shown by the tool, such as "38 charts".
+    pub(crate) summary: String,
+    pub(crate) seconds: f32,
+    /// For a remeshed record, the corner UVs the unwrap replaced (see
+    /// [`pack_uvs`]), so reverting restores the rebuilt mesh's own UVs.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_blob"
+    )]
+    pub(crate) previous: Option<Arc<Vec<u8>>>,
 }
 
 /// A record's original triangles (model-relative slots) and animation flags.
@@ -703,6 +736,42 @@ pub(crate) fn pack_flags(flags: &[bool]) -> Vec<u8> {
     deflate(&bytes)
 }
 
+/// Every polygon corner's UV, in polygon order, compressed.
+pub(crate) fn pack_uvs(mesh: &Mesh) -> Vec<u8> {
+    let mut w = Writer(Vec::with_capacity(mesh.polygons.len() * 32 + 8));
+    w.0.extend_from_slice(b"BRU1");
+    w.u32(mesh.polygons.len() as u32);
+    for polygon in &mesh.polygons {
+        w.u8(polygon.sides);
+        for corner in &polygon.corners[..polygon.sides as usize] {
+            w.floats(corner.uv);
+        }
+    }
+    deflate(&w.0)
+}
+
+/// UVs from [`pack_uvs`] for each corner of `mesh`, four per polygon, or
+/// `None` when they were packed for a different mesh.
+pub(crate) fn unpack_uvs(bytes: &[u8], mesh: &Mesh) -> Option<Vec<[[f32; 2]; 4]>> {
+    let bytes = inflate(bytes)?;
+    let mut r = Reader(&bytes);
+    if &r.take::<4>()? != b"BRU1" || r.u32()? as usize != mesh.polygons.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(mesh.polygons.len());
+    for polygon in &mesh.polygons {
+        if r.u8()? != polygon.sides {
+            return None;
+        }
+        let mut uvs = [[0.; 2]; 4];
+        for uv in &mut uvs[..polygon.sides as usize] {
+            *uv = r.floats()?;
+        }
+        out.push(uvs);
+    }
+    r.0.is_empty().then_some(out)
+}
+
 fn pack_mesh(mesh: &Mesh) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     w.0.extend_from_slice(b"BRM1");
@@ -833,6 +902,27 @@ mod blob {
     }
 }
 
+mod optional_blob {
+    use super::*;
+    pub fn serialize<S: Serializer>(bytes: &Option<Arc<Vec<u8>>>, s: S) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => {
+                s.serialize_some(&base64::display::Base64Display::new(bytes, &STANDARD).to_string())
+            }
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Vec<u8>>>, D::Error> {
+        let Some(text) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        STANDARD
+            .decode(text.as_bytes())
+            .map(|bytes| Some(Arc::new(bytes)))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 mod mesh_blob {
     use super::*;
     pub fn serialize<S: Serializer>(mesh: &Arc<Mesh>, s: S) -> Result<S::Ok, S::Error> {
@@ -932,6 +1022,12 @@ mod tests {
             })),
             summary: "1 quad".into(),
             seconds: 0.5,
+            remeshed: true,
+            unwrap: Some(Unwrap {
+                summary: "1 chart".into(),
+                seconds: 0.25,
+                previous: Some(Arc::new(pack_uvs(&mesh))),
+            }),
             posed: None,
             decoded: Default::default(),
         };
@@ -939,6 +1035,16 @@ mod tests {
         let back: Rebuilt = serde_json::from_str(&text).unwrap();
         assert_eq!(*back.mesh, mesh);
         assert_eq!(back.binding, record.binding);
+        assert_eq!(back.unwrap, record.unwrap);
+        let previous = back.unwrap.as_ref().unwrap().previous.as_ref().unwrap();
+        assert_eq!(unpack_uvs(previous, &mesh).unwrap(), vec![[[0.25, 0.5]; 4]]);
+        assert!(unpack_uvs(previous, &Mesh::default()).is_none());
+        // Records saved before Auto UV were all made by Auto Retopology.
+        let mut legacy: serde_json::Value = serde_json::from_str(&text).unwrap();
+        legacy.as_object_mut().unwrap().remove("remeshed");
+        legacy.as_object_mut().unwrap().remove("unwrap");
+        let legacy: Rebuilt = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.remeshed && legacy.unwrap.is_none());
         assert_eq!(back.animated_flags(), vec![false, true]);
         let restored = back.original_triangles(&[4, 9]).unwrap();
         assert_eq!(restored.len(), 2);

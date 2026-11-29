@@ -398,11 +398,107 @@ fn application_exports_and_plugin_jobs_work_over_mcp() {
         "plugin",
         json!({"action":"export","id":"auto_retopology","model":id,"path":path}),
     );
+    let usd = folder.path().join("retopo.usda");
+    session.ok(
+        "plugin",
+        json!({"action":"export","id":"auto_retopology","model":id,"path":usd}),
+    );
+    assert!(
+        std::fs::read_to_string(&usd)
+            .unwrap()
+            .contains("faceVertexCounts")
+    );
     session.ok(
         "plugin",
         json!({"action":"revert","id":"auto_retopology","model":id}),
     );
     assert!(session.app.doc.rebuilt.is_empty());
+}
+
+#[test]
+fn auto_uv_unwraps_exports_and_reverts_over_mcp() {
+    let mut session = Session::new();
+    let folder = tempfile::tempdir().unwrap();
+    let id = crate::models::all(&session.app.doc)[0].id;
+    let uvs = |session: &Session| -> Vec<[[f32; 2]; 3]> {
+        session.app.doc.triangles.iter().map(|t| t.uv).collect()
+    };
+    let before = uvs(&session);
+    session.refused(
+        "plugin",
+        json!({"action":"start","id":"auto_uv","model":id}),
+    );
+    session.ok("plugin", json!({"action":"enable","id":"auto_uv"}));
+    session.refused(
+        "plugin",
+        json!({"action":"configure","id":"auto_uv","values":{"textureSize":3000}}),
+    );
+    session.ok(
+        "plugin",
+        json!({"action":"configure","id":"auto_uv","values":{"chartAngle":40,"textureSize":1024,"padding":2}}),
+    );
+    session.refused(
+        "plugin",
+        json!({"action":"revert","id":"auto_uv","model":id}),
+    );
+    session.ok(
+        "plugin",
+        json!({"action":"start","id":"auto_uv","model":id}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let state = loop {
+        let state = session.app.plugins.mcp_state();
+        let plugin = state
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "auto_uv")
+            .unwrap()
+            .clone();
+        if plugin["state"]["job"].is_null() {
+            break plugin;
+        }
+        assert!(Instant::now() < deadline);
+        session.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(state["state"]["last"]["model"], id, "{state}");
+    assert!(
+        state["state"]["last"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("chart")
+    );
+    assert!(session.app.unsaved);
+    assert_ne!(uvs(&session), before);
+    for name in ["sphere.usda", "sphere.usdc", "sphere.obj"] {
+        let path = folder.path().join(name);
+        session.ok(
+            "plugin",
+            json!({"action":"export","id":"auto_uv","model":id,"path":path}),
+        );
+        assert!(path.is_file(), "{name}");
+        session.refused(
+            "plugin",
+            json!({"action":"export","id":"auto_uv","model":id,"path":path}),
+        );
+    }
+    session.refused(
+        "plugin",
+        json!({"action":"export","id":"auto_uv","model":id,"path":folder.path().join("sphere.fbx")}),
+    );
+    // Retopology leaves a model it did not rebuild alone.
+    session.ok("plugin", json!({"action":"enable","id":"auto_retopology"}));
+    session.refused(
+        "plugin",
+        json!({"action":"revert","id":"auto_retopology","model":id}),
+    );
+    session.ok(
+        "plugin",
+        json!({"action":"revert","id":"auto_uv","model":id}),
+    );
+    assert!(session.app.doc.rebuilt.is_empty());
+    assert_eq!(uvs(&session), before);
 }
 
 #[test]

@@ -32,7 +32,7 @@ not change it.
 | Animation | `animation`: seek, play, pause, configure tracks/takes/range/repeat/speed/mute/solo, render_sequence into a new directory. |
 | Special exports | `render_export`: deep or layered EXR. `export_sequence`: start GIF/MP4 encoding or cancel it. These use the same renderer/encoder jobs as the panels. |
 | Send to ZBrush/Painter | `send_to_app`: zbrush, painter, cancel. Optional `models` (ids) and, for Painter, `new_project`. ZBrush SubTools update in place; Painter reloads the linked project's mesh or creates a new project, then transfers textures and OpenPBR materials into editable Beaver3D groups. Existing paint layers stay. Requires Painter 12.1+; maps on shader-only parameters are retained in labelled data channels and reported. Painter projects are never saved. Progress and the last result are in `get_application_state` status `send`. |
-| Plugins | `plugin`: enable, disable, configure. Auto Retopology (`auto_retopology`) also supports start, cancel, revert and export to OBJ. Application state reports settings and job progress. MCP cannot disable or reconfigure its own access control. |
+| Plugins | `plugin`: enable, disable, configure. Auto Retopology (`auto_retopology`) and Auto UV (`auto_uv`) also support start, cancel, revert and export for a `model` id. Auto UV lays out new UVs (keeping a retopologized model's quads); its revert restores the UVs from before. Export writes the rebuilt or unwrapped mesh with its quads and UVs to a new `.usda`, `.usd`, `.usdc` (USD with OpenPBR materials; texture maps are not written) or `.obj` path. Application state reports settings, job progress and Auto UV's last result. MCP cannot disable or reconfigure its own access control. |
 
 ## Workflow example
 
@@ -83,7 +83,7 @@ rendering previews and cancelling renders remain available. Application commands
 refuse scene edits during imports/renders; inspection and cancellation stay usable.
 
 Use explicit `overwrite: true` for project/preset replacement. Sequence, movie,
-deep/layered EXR and retopology outputs require new destinations. Replacing unsaved
+deep/layered EXR, retopology and Auto UV outputs require new destinations. Replacing unsaved
 work by opening or reevaluating a scene requires `discard_unsaved: true`; save a
 checkpoint first when those edits should be retained.
 
@@ -91,7 +91,8 @@ checkpoint first when those edits should be retained.
 `set_material`, and `load_preset`. Successful application operations clear that
 value history because replacing geometry/material indices or camera metadata can
 invalidate it. Save project checkpoints before structural changes. Retopology
-keeps its own persisted original geometry and provides `plugin` action `revert`.
+and Auto UV keep their own persisted original geometry or UVs and provide
+`plugin` action `revert`.
 
 If a future operation is absent, extend the MCP rather than switching to computer
 control. The setting-coverage regression test flags new renderer/camera panel keys

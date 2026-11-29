@@ -4,6 +4,67 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 from import_usd import Importer, triangulate
 
 class ImportTests(unittest.TestCase):
+    def test_arnold_bottle_layer_replaces_only_bottle_and_keeps_detail(self):
+        import shutil
+        import numpy as np
+        from PIL import Image
+        from usd_graph import pixels_full
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            source=Usd.Stage.CreateNew(str(root/'ShdrPlygrnd_OpenPBR.usda'))
+            UsdGeom.SetStageMetersPerUnit(source,0.01)
+            for name,color in [('bottle',(0,1,0)),('unchanged',(1,0,0))]:
+                material=UsdShade.Material.Define(source,'/World/Looks/'+name)
+                surface=UsdShade.Shader.Define(source,str(material.GetPath())+'/OriginalSurface')
+                surface.CreateIdAttr('ND_open_pbr_surface_surfaceshader')
+                surface.CreateInput('base_color',Sdf.ValueTypeNames.Color3f).Set(color)
+                surface.GetInput('base_color').GetAttr().SetColorSpace('lin_rec709')
+                surface.CreateOutput('out',Sdf.ValueTypeNames.Token)
+                material.CreateSurfaceOutput('mtlx').ConnectToSource(surface.ConnectableAPI(),'out')
+                mesh=UsdGeom.Mesh.Define(source,'/World/'+name)
+                mesh.CreatePointsAttr([(0,0,0),(1,0,0),(0,1,0)])
+                mesh.CreateFaceVertexCountsAttr([3]);mesh.CreateFaceVertexIndicesAttr([0,1,2])
+                mesh.CreateSubdivisionSchemeAttr('none')
+                UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+            source.GetRootLayer().Save()
+            (root/'textures').mkdir()
+            for name,codes in [('Trans',np.full((2,2),224,dtype=np.uint8)),
+                               ('CoatOpac',np.full((2,2),47,dtype=np.uint8)),
+                               ('Roughness',np.array([[0,64],[128,255]],dtype=np.uint8))]:
+                Image.fromarray(codes).save(root/'textures'/f'bottle_MAT_{name}.1001.png')
+            Image.new('RGB',(2,2),(128,64,255)).save(root/'textures/bottle_MAT_Normal.1001.png')
+            layer=pathlib.Path(__file__).resolve().parents[1]/'presets/OpenPBR-Playground-ArnoldBottle.usda'
+            shutil.copy2(layer,root/layer.name)
+            output=root/'out';Importer(root/layer.name,output,{}).run()
+            header=json.loads((output/'Import.json').read_text())
+            self.assertTrue(all(d.startswith('UDIM textures use cached atlases:') for d in header['usd']['diagnostics']),header['usd']['diagnostics'])
+            materials={m['name']:m for m in header['materials']}
+            self.assertEqual(materials['unchanged']['inputs']['base_color']['value'],[1,0,0])
+            inputs=materials['bottle']['inputs']
+            self.assertEqual(inputs['base_color']['value'],[1,1,1])
+            self.assertEqual(inputs['geometry_thin_walled']['value'],[1,1,1])
+            self.assertAlmostEqual(inputs['geometry_opacity']['value'][0],0.62536025)
+            self.assertEqual(inputs['coat_ior']['value'],[1.5]*3)
+            np.testing.assert_allclose(inputs['transmission_color']['value'],[0.75,1,0.7],atol=1e-6)
+            np.testing.assert_allclose(inputs['coat_color']['value'],[0.86624205,1,0.86624205],atol=1e-6)
+            def image_value(key):
+                value=inputs[key]
+                self.assertEqual(value['texture']['colorSpace'],'linear')
+                return pixels_full(value['texture']['data'])[...,:3]*np.array(value['value'])
+            np.testing.assert_allclose(image_value('transmission_weight'),1.06*224/255,atol=2/65535)
+            np.testing.assert_allclose(image_value('coat_weight'),47/255,atol=2/65535)
+            roughness=np.array([[0,64],[128,255]])/255
+            np.testing.assert_allclose(image_value('specular_roughness')[...,0],0.07+0.93*roughness,atol=2/65535)
+            np.testing.assert_allclose(image_value('fuzz_weight')[...,0],roughness**(1/0.7),atol=2/65535)
+            normal=image_value('geometry_normal')
+            np.testing.assert_allclose(normal,np.broadcast_to([128/255,1-64/255,1],normal.shape),atol=2/65535)
+            # The explicit USD graph is portable without usdMtlx recovery.
+            self.assertTrue((output/'Source.usdz').is_file())
+            packaged=Importer(output/'Source.usdz',root/'roundtrip',{})
+            material=UsdShade.Material(packaged.stage.GetPrimAtPath('/World/Looks/bottle'))
+            again=packaged.build_material(material);packaged.file.close()
+            self.assertEqual(again['inputs'],inputs)
+
     def test_invisible_authored_cameras_are_available_for_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=pathlib.Path(tmp);stage=Usd.Stage.CreateNew(str(root/'cameras.usda'))

@@ -1011,13 +1011,15 @@ the 3D view (**Show wireframe**). Before a rebuild the same checkbox draws the
 model's own mesh, with triangle pairs that came from split quads shown as quads,
 so the starting topology can be compared. Meshes of any size are drawn; large ones
 are prepared and drawn in the background and appear when ready after the view
-changes. **Export OBJ…** saves it with its real quads,
-UVs, normals and material groups, in its current pose. **Revert** restores the
+changes. **Export…** saves it with its real quads, UVs, normals and materials, in
+its current pose, as USD (`.usda`, `.usd` or `.usdc`) or OBJ; see
+[exporting rebuilt meshes](#exporting-rebuilt-meshes). **Revert** restores the
 original model, even after the model has been moved and after the project has
 been saved, closed and opened again: the original and the rebuilt quads are
 stored in the `.beaver` project (compressed). Running again always starts from
-the original, so settings can be tuned without compounding the result. Appended
-projects keep their rebuilt models' originals.
+the original, so settings can be tuned without compounding the result; it also
+replaces a layout Auto UV made without retopology, so unwrap after
+retopologizing. Appended projects keep their rebuilt models' originals.
 
 The triangle stage is a feature-preserving remesher (edge split, collapse and
 valence-driven flips, then tangential relaxation and projection) after Botsch and
@@ -1026,6 +1028,64 @@ Field-Aligned Meshes": a 4-way cross field and a position field are solved on a
 hierarchy of the dense remesh, vertices sharing a lattice point are merged, and
 triangle pairs forming one lattice square become quads before a Catmull–Clark
 style split makes everything quads.
+
+### Auto UV
+
+Lays out new UVs for a model: it is cut into charts, each chart is flattened
+with as little stretch as it allows, and the charts are packed into the 0–1
+square at one texel density, ready for texture painting or baking. Turn on
+**Plugins → Auto UV**, select a model (or pick it in the panel) and press
+**Unwrap UVs**. The work runs in the background with progress and **Cancel**.
+
+- **Chart angle** is how far a chart may bend away from its average direction.
+  Lower values cut more, smaller charts with less stretch; higher values leave
+  fewer seams. Charts grow from the flattest areas outwards and stay discs, so
+  seams fall where the surface turns.
+- **Cut at sharp edges** always puts a seam where faces meet more sharply than
+  the **Crease angle**, which normal-map baking prefers. **Keep existing seams**
+  also cuts where the model's current UVs have seams. Open borders and material
+  borders are always cut.
+- Each chart is flattened with least squares conformal maps. A chart that would
+  fold, cross itself, stretch too much or enclose a hollow (such as the ring
+  around the top of a torus) is cut again; neighbouring charts whose union still
+  flattens cleanly are merged, which removes seams across developable areas
+  such as the side of a cylinder. Very long strips are cut so that one strip does
+  not shrink every other chart.
+- **Texture size** and **Padding** keep at least that many pixels between charts
+  at that resolution, so filtering and mipmaps do not bleed across seams. Charts
+  are turned to their smallest bounding rectangle and packed by their actual
+  shapes, so small charts fill the gaps between large ones. If the charts cannot
+  fit with that padding, it is narrowed and the result says so.
+- **Per material** gives each material its own 0–1 square, as Substance 3D
+  Painter's Texture Sets expect; **Shared** packs every material into one square.
+
+The result replaces the model's UVs in place. The panel shows the layout (one
+material at a time when they have separate squares) with the chart count, how
+much of the square the charts fill and their average stretch (1 is none), and
+**Show seams** draws the seams over the 3D view. A model Auto Retopology rebuilt
+keeps its rebuilt quads; any other model keeps its own polygons, with imported
+quads made quads again, and animated models keep the layout in every pose.
+**Revert** puts back the UVs from before, even after saving and reopening the
+project, and running again always starts from those. Texture maps follow the
+old UVs and no longer line up after unwrapping; the panel warns about textured
+models. **Send to Painter** and **Send to ZBrush** carry the new UVs.
+
+### Exporting rebuilt meshes
+
+**Export…** in Auto Retopology and Auto UV saves the model's rebuilt or unwrapped
+mesh where the model is now, in its current pose:
+
+- **USD** (`.usda` or `.usd` as text, `.usdc` binary through the bundled
+  OpenUSD runtime): one Mesh with its quads and triangles, face-varying normals
+  and UVs (`st`, and `st1` for a second set), vertex colors as `displayColor`,
+  and a GeomSubset per material. Each material has an OpenPBR shader carrying
+  its constant values in linear Rec.709, and a UsdPreviewSurface for other
+  applications. Points are Y up in metres, so importing the file into Beaver3D
+  puts the model back where it was. Texture maps are not written; their inputs
+  keep OpenPBR's defaults and the status line says how many were left out.
+- **OBJ**: the polygons, UVs and normals, grouped by material name.
+
+MCP's `plugin` tool exports the same way without a dialog, to a new path.
 
 ### MCP Server
 

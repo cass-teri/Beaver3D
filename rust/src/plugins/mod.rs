@@ -17,8 +17,11 @@
 //! settings, the camera and the final render, and queues render requests.
 
 mod app;
+pub(crate) mod auto_uv;
 pub(crate) mod mcp;
+mod mesh_export;
 pub(crate) mod retopology;
+mod wireframe;
 
 use crate::{
     document::*,
@@ -47,6 +50,7 @@ type Constructor = fn() -> Box<dyn Plugin>;
 /// Every plugin the app ships, in menu order.
 const BUILTIN: &[(&Manifest, Constructor)] = &[
     (&retopology::MANIFEST, retopology::create),
+    (&auto_uv::MANIFEST, auto_uv::create),
     (&mcp::MANIFEST, mcp::create),
 ];
 
@@ -617,6 +621,67 @@ impl<'a> Host<'a> {
         }
         self.doc.rebuilt.retain(|r| r.model != id);
         self.doc.rebuilt.push(record);
+        Ok(())
+    }
+
+    /// Give model `id`'s rebuilt mesh new corner UVs (four per polygon) and
+    /// record how they were made, keeping everything else. The model's
+    /// triangles in the scene take the same UVs where they are now, so this
+    /// also works mid-animation.
+    pub(crate) fn relayout_rebuilt(
+        &mut self,
+        id: u64,
+        uvs: &[[[f32; 2]; 4]],
+        unwrap: Option<rebuilt::Unwrap>,
+    ) -> Result<(), String> {
+        if self.busy {
+            return Err("Wait for the import to finish before changing the scene.".into());
+        }
+        if rebuilt::find(self.doc, id).is_none() {
+            return Err("The model changed; it no longer matches its rebuilt mesh.".into());
+        }
+        let index = self
+            .doc
+            .rebuilt
+            .iter()
+            .position(|r| r.model == id)
+            .ok_or("The model no longer exists.")?;
+        let mut mesh = self.doc.rebuilt[index].mesh.as_ref().clone();
+        if uvs.len() != mesh.polygons.len()
+            || uvs.iter().flatten().flatten().any(|v| !v.is_finite())
+        {
+            return Err("The UVs do not match the rebuilt mesh.".into());
+        }
+        for (polygon, uv) in mesh.polygons.iter_mut().zip(uvs) {
+            for (corner, &uv) in polygon.corners.iter_mut().zip(uv) {
+                corner.uv = uv;
+            }
+        }
+        // The scene holds the mesh's render triangles in polygon order.
+        let mut member = vec![false; self.doc.materials.len()];
+        for slot in rebuilt::model_slots(self.doc, id) {
+            member[slot] = true;
+        }
+        let placed: Vec<usize> = (0..self.doc.triangles.len())
+            .filter(|&i| member[self.doc.triangles[i].material])
+            .collect();
+        let expected: usize = mesh.polygons.iter().map(|p| p.sides as usize - 2).sum();
+        if placed.len() != expected {
+            return Err("The model's triangles no longer match its rebuilt mesh.".into());
+        }
+        let mut placed = placed.into_iter();
+        for polygon in &mesh.polygons {
+            for tri in mesh.split(polygon).chunks(3) {
+                let triangle = &mut self.doc.triangles[placed.next().unwrap_or_default()];
+                triangle.uv = [tri[0], tri[1], tri[2]].map(|c| polygon.corners[c].uv);
+            }
+        }
+        let signature = rebuilt::model_signature(self.doc, id);
+        let record = &mut self.doc.rebuilt[index];
+        record.mesh = std::sync::Arc::new(mesh);
+        record.unwrap = unwrap;
+        record.signature = signature;
+        self.scene_changed = true;
         Ok(())
     }
 

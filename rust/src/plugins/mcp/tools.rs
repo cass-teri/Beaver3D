@@ -308,7 +308,7 @@ fn application_tools() -> Vec<Value> {
         ),
         (
             "plugin",
-            "Enable/disable/configure a built-in plugin; retopology supports start/cancel/revert/export for a model id. id is auto_retopology or mcp_server (MCP cannot disable itself). values are plugin settings shown by get_application_state plugins. Export writes a new OBJ path. Inspect plugin job progress through get_application_state plugins.",
+            "Enable/disable/configure a built-in plugin; auto_retopology and auto_uv support start/cancel/revert/export for a model id. id is auto_retopology, auto_uv or mcp_server (MCP cannot disable itself). values are plugin settings shown by get_application_state plugins. auto_uv lays out new UVs (charts cut along sharp edges, material borders and curvature, packed per material or shared into 0-1); on a retopologized model it keeps the rebuilt quads, and revert restores the UVs from before. Export writes the model's rebuilt or unwrapped mesh with its quads and UVs to a new .usda/.usd/.usdc (USD with OpenPBR materials, texture maps not included) or .obj path. Inspect plugin job progress and the last result through get_application_state plugins.",
             vec![
                 "enable",
                 "disable",
