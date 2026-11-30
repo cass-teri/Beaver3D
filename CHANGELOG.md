@@ -108,13 +108,15 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 
 ### Known limitations
 
-- Hardware ray tracing and the rendering speed work have been checked for correctness on software Vulkan but not yet timed on real GPUs. Hardware ray tracing is unavailable on macOS, where wgpu has no Metal ray queries.
-- The first launch on Windows compiles GPU shaders in the background for several minutes before GPU renders start; later launches use the shader cache.
+- Hardware ray tracing and the rendering speed work have been checked for correctness on software Vulkan but not yet timed on real GPUs. Hardware ray tracing has not yet been seen running on a real GPU: on the RTX 3080 Ti used for release testing, wgpu's DX12 backend does not offer ray queries, so GPU renders there use the software BVH. It is unavailable on macOS, where wgpu has no Metal ray queries.
+- The first launch on Windows compiles GPU shaders in the background before GPU renders start, about ten minutes on an RTX 3080 Ti; later launches use the shader cache.
 - Round trips to Substance 3D Painter and ZBrush pass automated checks but have not been validated end to end against live applications. The Painter plugin's live project return and material import, and ZBrush in-place SubTool updates on Windows and macOS, remain unconfirmed.
 - Turntables, Auto UV and USD export have not yet been exercised in a relaunched application through MCP. SpaceMouse free flight still needs physical-device checking and CPU/GPU image parity for the new camera offset.
 - One Auto Retopology regression test, which checks that UV seams stay tight after rebuilding, still fails (UV span 0.2503).
 - USD export from Auto Retopology and Auto UV writes constant material values only; texture maps are not written.
 - The Windows installer is unsigned and still needs clean-machine GPU verification. macOS and Linux packages, Windows ARM64 and other GPU vendors remain pending.
+
+Windows validation and remaining checks are recorded in [the preview notes](docs/releases/0.11.0-windows-preview.md). See the [release guide](docs/RELEASING.md).
 
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 

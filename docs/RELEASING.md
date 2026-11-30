@@ -90,6 +90,6 @@ The installer does not change file associations or install system-wide prerequis
 - Project license, contributor/security documentation, templates, and source CI configuration are prepared.
 - Project and bundled-asset notices are included in macOS packaging.
 - The [Windows x64 v0.10.1 prerelease](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1) is published with its installer and SHA-256 checksum, bundled runtimes, and dependency notices. See [its release notes](releases/0.10.1-windows-preview.md) for actual verification and remaining limitations.
-- Version 0.11.0 is prepared: the version is bumped and its changelog entry is dated with known limitations. Its installer has not been packaged or verified, and it has not been tagged or published.
+- The Windows x64 0.11.0 installer is packaged from `57b1602` and passed local installation, payload, runtime, import and uninstallation checks; see [its release notes](releases/0.11.0-windows-preview.md). Before publishing, the bundled GPL FFmpeg needs the complete corresponding source of its linked libraries and build scripts. It has not been tagged or published.
 - macOS/Linux packaging validation, Windows clean-machine testing, and signing remain pending.
 - Pushing source, creating a tag, changing GitHub settings, and publishing a GitHub Release are separate actions.
