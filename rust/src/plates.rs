@@ -473,7 +473,7 @@ mod tests {
         }
         let green = film.linear_pixel(8 * 16 + 8, &options)[1];
         assert!((0.3..0.7).contains(&green), "{green}");
-        let alpha = film.linear_pixel(1 * 16 + 1, &options)[3];
+        let alpha = film.linear_pixel(16 + 1, &options)[3];
         assert!((0.3..0.7).contains(&alpha), "{alpha}");
 
         let path = folder.path().join("layers.beaver");

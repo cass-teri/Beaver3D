@@ -39,7 +39,9 @@ impl DisplayTable {
             return None;
         }
         let values: Vec<V3> = bytes
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .map(|rgb| {
                 std::array::from_fn(|channel| {
                     let offset = channel * 2;

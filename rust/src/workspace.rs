@@ -777,6 +777,16 @@ fn progress_color(fraction: f32) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
+pub(crate) fn scene_row(ui: &mut egui::Ui, selected: bool, name: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(name)
+            .selected(selected)
+            .min_size(egui::vec2(ui.available_width(), 26.))
+            .truncate(),
+    )
+    .on_hover_text(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,10 +821,10 @@ mod tests {
                     .shapes
                     .iter()
                     .find_map(|s| {
-                        if let egui::epaint::Shape::Text(t) = &s.shape {
-                            if t.galley.text() == label {
-                                return Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
-                            }
+                        if let egui::epaint::Shape::Text(t) = &s.shape
+                            && t.galley.text() == label
+                        {
+                            return Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
                         }
                         None
                     })
@@ -965,28 +975,35 @@ mod tests {
                 )
             };
             let button = |output: &egui::FullOutput, label: &str| {
-                output.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::epaint::Shape::Text(text) if text.galley.text() == label => {
-                        let center = text.pos + text.galley.size() * 0.5;
-                        assert!(shape.clip_rect.contains(center), "{label} is clipped");
-                        assert!((0. ..width).contains(&center.x));
-                        Some(center)
-                    }
-                    _ => None,
-                }).unwrap_or_else(|| panic!("Missing {label} at width {width}"))
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                            let center = text.pos + text.galley.size() * 0.5;
+                            assert!(shape.clip_rect.contains(center), "{label} is clipped");
+                            assert!((0. ..width).contains(&center.x));
+                            Some(center)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label} at width {width}"))
             };
             let click = |app: &mut BeaverApp, label: &str| {
                 let pos = button(&draw(app, vec![]), label);
                 for pressed in [true, false] {
-                    draw(app, vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Default::default(),
-                        },
-                    ]);
+                    draw(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                    );
                 }
             };
             draw(&mut app, vec![]);
@@ -1116,14 +1133,4 @@ mod tests {
             assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1));
         }
     }
-}
-
-pub(crate) fn scene_row(ui: &mut egui::Ui, selected: bool, name: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(name)
-            .selected(selected)
-            .min_size(egui::vec2(ui.available_width(), 26.))
-            .truncate(),
-    )
-    .on_hover_text(name)
 }

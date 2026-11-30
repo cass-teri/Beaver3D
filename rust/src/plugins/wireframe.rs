@@ -115,8 +115,10 @@ impl Topology {
         }
         drop(ids);
         let triangles: Vec<[u32; 3]> = corners
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .copied()
             .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
             .collect();
         let edges = edges_without_diagonals(&pos, &triangles);

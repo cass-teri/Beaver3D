@@ -56,10 +56,9 @@ impl Settings {
         if previous < start {
             return true;
         }
-        if self.interval == 0 {
-            (previous + 1).next_power_of_two() <= sample
-        } else {
-            (sample - start) / self.interval > (previous - start) / self.interval
+        match (sample - start).checked_div(self.interval) {
+            Some(step) => step > (previous - start) / self.interval,
+            None => (previous + 1).next_power_of_two() <= sample,
         }
     }
 }
@@ -663,6 +662,7 @@ pub fn copy_core(destination: &mut ColorImage, tile: &ColorImage, rendered: Rect
     }
 }
 /// CPU exports are reconstructed in overlapping tiles to bound auxiliary memory.
+#[allow(clippy::too_many_arguments)]
 pub fn export_image(
     film: &Film,
     scene: &TraceScene,

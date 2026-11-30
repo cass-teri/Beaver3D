@@ -912,7 +912,7 @@ fn rasterize(
                                 * o.transport.toon_shadow_ambient
                             + area_diffuse[i]
                     });
-                    let color = if let Some([response, specular_mask, rim_mask]) = paint_settings {
+                    if let Some([response, specular_mask, rim_mask]) = paint_settings {
                         let paint = o.painted_cinema;
                         let pigment = paint.pigment_color(base, illumination, uv0, response);
                         let mut layers = [[0.; 3]; 8];
@@ -971,8 +971,7 @@ fn rasterize(
                             shader.finish(base, illumination, dot(normal, eye())),
                             emission,
                         )
-                    };
-                    color
+                    }
                 } else {
                     let weights = paint_layers.map_or([1.; 8], |paint| paint.weights());
                     std::array::from_fn(|i| {

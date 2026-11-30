@@ -228,9 +228,10 @@ pub(crate) fn render(
                     true
                 }));
             }
+            // `&`, not `all`, so every worker is joined even after one fails.
             handles
                 .into_iter()
-                .fold(true, |ok, handle| handle.join().unwrap_or(false) && ok)
+                .fold(true, |ok, handle| handle.join().unwrap_or(false) & ok)
         });
         if !complete {
             return Ok(None);

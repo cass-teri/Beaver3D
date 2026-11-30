@@ -582,14 +582,13 @@ fn run_sequence(
             return Outcome::Cancelled;
         }
         let frame = sequence.start + i64::from(index) * i64::from(sequence.step);
-        if let Some(animation) = sequence.animation {
-            if let Err(error) =
+        if let Some(animation) = sequence.animation
+            && let Err(error) =
                 request
                     .document
                     .evaluate_fbx_frame(animation, sequence.take, frame as f64)
-            {
-                return Outcome::Failed(format!("Frame {frame}: {error}"));
-            }
+        {
+            return Outcome::Failed(format!("Frame {frame}: {error}"));
         }
         let seconds = frame as f64 / fps;
         for &(animation, take) in &sequence.others {
@@ -785,10 +784,10 @@ fn prepare_scene_at(
             ao_distance: lighting.ao_distance,
             ao_texture,
         });
-    } else if let Some(settings) = caustics {
-        if !scene.prepare_caustics(settings, caustic_guide, cancel) {
-            return Ok(None);
-        }
+    } else if let Some(settings) = caustics
+        && !scene.prepare_caustics(settings, caustic_guide, cancel)
+    {
+        return Ok(None);
     }
     Ok(Some(scene))
 }
@@ -2476,24 +2475,25 @@ pub(crate) mod tests {
         let mut offsets = [0; 8 * 6];
         file.read_exact(&mut offsets).unwrap();
         let mut found_depth = false;
-        for (index, offset) in offsets.chunks_exact(8).enumerate() {
-            file.seek(SeekFrom::Start(u64::from_le_bytes(
-                offset.try_into().unwrap(),
-            )))
-            .unwrap();
+        for (index, &offset) in offsets.as_chunks::<8>().0.iter().enumerate() {
+            file.seek(SeekFrom::Start(u64::from_le_bytes(offset)))
+                .unwrap();
             let row = exr::block::chunk::CompressedDeepScanLineBlock::read(&mut file, 6 * 2 * 20)
                 .unwrap();
             assert_eq!(row.y_coordinate, 7 + index as i32);
             let counts = bytemuck::cast_slice::<i8, u8>(&row.compressed_pixel_offset_table);
             let mut previous = 0;
-            for sample in counts.chunks_exact(4) {
-                let count = u32::from_le_bytes(sample.try_into().unwrap());
+            for &sample in counts.as_chunks::<4>().0 {
+                let count = u32::from_le_bytes(sample);
                 assert!(count >= previous && count - previous <= 2);
                 previous = count;
             }
             assert_eq!(row.compressed_sample_data_le.len(), previous as usize * 20);
-            for sample in row.compressed_sample_data_le[previous as usize * 16..].chunks_exact(4) {
-                assert!(f32::from_le_bytes(sample.try_into().unwrap()) > 0.);
+            for &sample in row.compressed_sample_data_le[previous as usize * 16..]
+                .as_chunks::<4>()
+                .0
+            {
+                assert!(f32::from_le_bytes(sample) > 0.);
                 found_depth = true;
             }
         }

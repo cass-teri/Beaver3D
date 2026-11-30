@@ -17,17 +17,17 @@ pub(crate) fn hash(name: &str) -> u32 {
             .wrapping_mul(0x1b873593)
     }
     let bytes = name.as_bytes();
-    let mut chunks = bytes.chunks_exact(4);
+    let (words, remainder) = bytes.as_chunks::<4>();
     let mut hash = 0_u32;
-    for word in &mut chunks {
-        hash ^= mix(u32::from_le_bytes(word.try_into().unwrap()));
+    for &word in words {
+        hash ^= mix(u32::from_le_bytes(word));
         hash = hash
             .rotate_left(13)
             .wrapping_mul(5)
             .wrapping_add(0xe6546b64);
     }
     let mut tail = [0; 4];
-    tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    tail[..remainder.len()].copy_from_slice(remainder);
     hash ^= mix(u32::from_le_bytes(tail));
     hash ^= bytes.len() as u32;
     hash ^= hash >> 16;
@@ -54,9 +54,8 @@ fn register(manifest: &mut BTreeMap<String, String>, name: String) -> u32 {
 fn rank(counts: &mut Vec<(u32, u32)>, samples: u32) -> [f32; 4] {
     counts.sort_unstable_by_key(|&(id, count)| (Reverse(count), id));
     let mut pixel = [0.; 4];
-    for (pair, &(id, count)) in pixel.chunks_exact_mut(2).zip(counts.iter()) {
-        pair[0] = f32::from_bits(id);
-        pair[1] = count as f32 / samples as f32;
+    for (pair, &(id, count)) in pixel.as_chunks_mut::<2>().0.iter_mut().zip(counts.iter()) {
+        *pair = [f32::from_bits(id), count as f32 / samples as f32];
     }
     counts.clear();
     pixel
@@ -178,9 +177,10 @@ pub(crate) fn render(
                 true
             }));
         }
+        // `&`, not `all`, so every worker is joined even after one fails.
         workers
             .into_iter()
-            .fold(true, |ok, worker| worker.join().unwrap_or(false) && ok)
+            .fold(true, |ok, worker| worker.join().unwrap_or(false) & ok)
     });
     if !complete || cancel.load(Ordering::Relaxed) {
         return Ok(None);

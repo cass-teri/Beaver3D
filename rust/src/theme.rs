@@ -144,13 +144,7 @@ mod tests {
             assert_eq!(app.settings, settings);
             assert_eq!(json!(app.camera), camera);
             assert!(!app.unsaved);
-            for label in [
-                "File",
-                "Plugins",
-                "Render",
-                "Scene",
-                "Material",
-            ] {
+            for label in ["File", "Plugins", "Render", "Scene", "Material"] {
                 let shape = frames.last().unwrap().shapes.iter().find(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text().ends_with(label)))
                     .unwrap_or_else(|| panic!("Missing {label}"));
                 if let egui::epaint::Shape::Text(t) = &shape.shape {

@@ -1513,7 +1513,8 @@ impl BeaverApp {
         painter.rect_filled(pane, 0., theme::BACKGROUND);
         painter.rect_filled(
             egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), 28.)),
-            0., theme::SURFACE,
+            0.,
+            theme::SURFACE,
         );
         let image_area = pane.shrink2(egui::vec2(8., 24.));
         if let Some(texture) = &self.output_texture {

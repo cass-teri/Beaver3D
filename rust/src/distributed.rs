@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -186,19 +186,24 @@ fn trace_tile(
 
 fn rect_wire(rect: Rect) -> [u8; 8] {
     let mut bytes = [0; 8];
-    for (pair, value) in bytes
-        .chunks_exact_mut(2)
-        .zip([rect.x, rect.y, rect.width, rect.height])
+    for (pair, value) in
+        bytes
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip([rect.x, rect.y, rect.width, rect.height])
     {
-        pair.copy_from_slice(&(value as u16).to_le_bytes());
+        *pair = (value as u16).to_le_bytes();
     }
     bytes
 }
 
 fn read_rect(bytes: [u8; 8], [width, height]: [usize; 2]) -> io::Result<Rect> {
     let mut values = bytes
-        .chunks_exact(2)
-        .map(|p| u16::from_le_bytes([p[0], p[1]]) as usize);
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair) as usize);
     let rect = Rect {
         x: values.next().unwrap(),
         y: values.next().unwrap(),
@@ -237,22 +242,25 @@ fn assemble(frame: &mut [FilmPixel], width: usize, rect: Rect, bytes: &[u8]) {
         let start = (rect.y + y) * width + rect.x;
         for (pixel, values) in frame[start..start + rect.width]
             .iter_mut()
-            .zip(encoded.chunks_exact(PIXEL_BYTES))
+            .zip(encoded.as_chunks::<PIXEL_BYTES>().0)
         {
-            for (dest, value) in pixel
+            for (dest, &value) in pixel
                 .beauty
                 .iter_mut()
                 .chain(&mut pixel.transmission)
                 .chain(&mut pixel.base_moments)
-                .zip(values.chunks_exact(4))
+                .zip(values.as_chunks::<4>().0)
             {
-                *dest = f32::from_le_bytes(value.try_into().unwrap());
+                *dest = f32::from_le_bytes(value);
             }
         }
     }
 }
 
-fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), Box<dyn std::error::Error>> {
+fn serve(
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
     output.write_all(HELLO)?;
     output.flush()?;
     let mut length = [0; 4];

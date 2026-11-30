@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 // See rust/licenses/CIE-Data.txt; surrounding original code is MIT licensed.
 // https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer
 // https://cie.co.at/datatable/cie-standard-illuminant-d65
+// Keep the digits CIE publishes, although f32 rounds some of them.
+#[allow(clippy::excessive_precision)]
 const OBSERVER: [[f32; 4]; 41] = [
     [0.001368, 0.000039, 0.006450, 0.49976],
     [0.004243, 0.000120, 0.020050, 0.54648],

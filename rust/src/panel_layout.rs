@@ -475,7 +475,7 @@ impl BeaverApp {
                 .horizontal(|ui| {
                     controls::tint(ui, panel.tone());
                     let tint = if open {
-                    Color32::WHITE
+                        Color32::WHITE
                     } else {
                         ui.visuals().weak_text_color()
                     };

@@ -187,178 +187,6 @@ impl BeaverApp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui_test_support::export_meshes;
-    use egui::{Event, Pos2, RawInput, Rect};
-
-    fn draw(
-        app: &mut BeaverApp,
-        ctx: &egui::Context,
-        size: egui::Vec2,
-        events: Vec<Event>,
-    ) -> egui::FullOutput {
-        ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                events,
-                ..Default::default()
-            },
-            |ctx| app.turntable_window(ctx),
-        )
-    }
-
-    fn text_rect(output: &egui::FullOutput, label: &str) -> Rect {
-        output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
-                    Some(Rect::from_min_size(t.pos, t.galley.size()))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| {
-                panic!(
-                    "Missing {label}; labels: {:?}",
-                    output
-                        .shapes
-                        .iter()
-                        .filter_map(|s| if let egui::epaint::Shape::Text(t) = &s.shape {
-                            Some(t.galley.text())
-                        } else {
-                            None
-                        })
-                        .collect::<Vec<_>>()
-                )
-            })
-    }
-
-    fn click(app: &mut BeaverApp, ctx: &egui::Context, size: egui::Vec2, at: Pos2) {
-        for pressed in [true, false] {
-            draw(
-                app,
-                ctx,
-                size,
-                vec![
-                    Event::PointerMoved(at),
-                    Event::PointerButton {
-                        pos: at,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-        }
-    }
-
-    #[test]
-    fn turntable_dialog_layout_and_actions_fit_the_app_style() {
-        for size in [vec2(1440., 900.), vec2(1000., 680.)] {
-            let mut app = crate::model_editor::tests::app();
-            models::rename(&mut app.doc, 0, &"Long subject name ".repeat(20));
-            app.timeline.turntable_open = true;
-            let ctx = egui::Context::default();
-            BeaverApp::apply_style(&ctx);
-            crate::panel_icons::install(&ctx);
-            let mut frames = Vec::new();
-            for _ in 0..3 {
-                frames.push(draw(&mut app, &ctx, size, vec![]));
-            }
-            let output = frames.last().unwrap();
-            if std::env::var_os("BEAVER_TURNTABLE_UI_QA").is_some() {
-                export_meshes(&ctx, &frames, size, "layout");
-            }
-            for label in [
-                "Turntable",
-                "Rotate model",
-                "Orbit camera",
-                "Keep the camera fixed",
-                "Move around the subject",
-                "SUBJECT",
-                "ROTATION",
-                "TIMING",
-                "FIRST FRAME",
-                "LAST FRAME",
-                "FRAME RATE",
-                "120 frames  ·  5.00 seconds",
-                "Create turntable",
-                "Cancel",
-            ] {
-                let rect = text_rect(output, label);
-                assert!(
-                    Rect::from_min_size(Pos2::ZERO, size).contains_rect(rect),
-                    "{label} outside screen: {rect:?}"
-                );
-                let shape = output.shapes.iter().find(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text()==label)).unwrap();
-                assert!(
-                    shape.clip_rect.contains_rect(rect.shrink(0.5)),
-                    "{label} clipped: {rect:?}, clip {:?}",
-                    shape.clip_rect
-                );
-            }
-            assert!(
-                text_rect(output, "Cancel").right() < text_rect(output, "Create turntable").left()
-            );
-            assert!(
-                text_rect(output, "FIRST FRAME").right() < text_rect(output, "LAST FRAME").left()
-            );
-            for shape in &output.shapes {
-                if let egui::epaint::Shape::Rect(rect) = &shape.shape
-                    && rect.fill == SURFACE
-                    && rect.rect.width() > 400.
-                    && rect.rect.height() < 100.
-                {
-                    assert!(
-                        shape.clip_rect.contains_rect(rect.rect.shrink(0.5)),
-                        "Card clipped: {:?}",
-                        rect.rect
-                    );
-                }
-            }
-            if std::env::var_os("BEAVER_TURNTABLE_UI_QA").is_some() && size.x == 1440. {
-                export_meshes(&ctx, &frames, size, "model");
-            }
-            click(
-                &mut app,
-                &ctx,
-                size,
-                text_rect(output, "Orbit camera").center(),
-            );
-            assert!(app.timeline.turntable_draft.as_ref().unwrap().mode == Mode::Camera);
-            let camera = draw(&mut app, &ctx, size, vec![]);
-            text_rect(&camera, "Y · Horizontal orbit");
-            if std::env::var_os("BEAVER_TURNTABLE_UI_QA").is_some() && size.x == 1440. {
-                frames.push(camera.clone());
-                export_meshes(&ctx, &frames, size, "camera");
-            }
-            click(
-                &mut app,
-                &ctx,
-                size,
-                text_rect(&camera, "Create turntable").center(),
-            );
-            assert!(!app.timeline.turntable_open);
-            assert!(app.doc.turntable.as_ref().unwrap().mode == Mode::Camera);
-            app.timeline.turntable_open = true;
-            draw(&mut app, &ctx, size, vec![]);
-            let active = draw(&mut app, &ctx, size, vec![]);
-            text_rect(&active, "Apply changes");
-            click(&mut app, &ctx, size, text_rect(&active, "Remove").center());
-            assert!(app.doc.turntable.is_none());
-            assert!(!app.timeline.turntable_open);
-            app.timeline.turntable_open = true;
-            draw(&mut app, &ctx, size, vec![]);
-            let output = draw(&mut app, &ctx, size, vec![]);
-            click(&mut app, &ctx, size, text_rect(&output, "Cancel").center());
-            assert!(app.doc.turntable.is_none());
-            assert!(!app.timeline.turntable_open);
-        }
-    }
-}
-
 fn style(ui: &mut Ui) {
     ui.spacing_mut().item_spacing = vec2(8., 6.);
     ui.spacing_mut().button_padding = vec2(12., 7.);
@@ -723,4 +551,176 @@ fn footer(ui: &mut Ui, active: bool, enabled: bool, action: &mut Option<Action>)
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_test_support::export_meshes;
+    use egui::{Event, Pos2, RawInput, Rect};
+
+    fn draw(
+        app: &mut BeaverApp,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.turntable_window(ctx),
+        )
+    }
+
+    fn text_rect(output: &egui::FullOutput, label: &str) -> Rect {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing {label}; labels: {:?}",
+                    output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| if let egui::epaint::Shape::Text(t) = &s.shape {
+                            Some(t.galley.text())
+                        } else {
+                            None
+                        })
+                        .collect::<Vec<_>>()
+                )
+            })
+    }
+
+    fn click(app: &mut BeaverApp, ctx: &egui::Context, size: egui::Vec2, at: Pos2) {
+        for pressed in [true, false] {
+            draw(
+                app,
+                ctx,
+                size,
+                vec![
+                    Event::PointerMoved(at),
+                    Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn turntable_dialog_layout_and_actions_fit_the_app_style() {
+        for size in [vec2(1440., 900.), vec2(1000., 680.)] {
+            let mut app = crate::model_editor::tests::app();
+            models::rename(&mut app.doc, 0, &"Long subject name ".repeat(20));
+            app.timeline.turntable_open = true;
+            let ctx = egui::Context::default();
+            BeaverApp::apply_style(&ctx);
+            crate::panel_icons::install(&ctx);
+            let mut frames = Vec::new();
+            for _ in 0..3 {
+                frames.push(draw(&mut app, &ctx, size, vec![]));
+            }
+            let output = frames.last().unwrap();
+            if std::env::var_os("BEAVER_TURNTABLE_UI_QA").is_some() {
+                export_meshes(&ctx, &frames, size, "layout");
+            }
+            for label in [
+                "Turntable",
+                "Rotate model",
+                "Orbit camera",
+                "Keep the camera fixed",
+                "Move around the subject",
+                "SUBJECT",
+                "ROTATION",
+                "TIMING",
+                "FIRST FRAME",
+                "LAST FRAME",
+                "FRAME RATE",
+                "120 frames  ·  5.00 seconds",
+                "Create turntable",
+                "Cancel",
+            ] {
+                let rect = text_rect(output, label);
+                assert!(
+                    Rect::from_min_size(Pos2::ZERO, size).contains_rect(rect),
+                    "{label} outside screen: {rect:?}"
+                );
+                let shape = output.shapes.iter().find(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text()==label)).unwrap();
+                assert!(
+                    shape.clip_rect.contains_rect(rect.shrink(0.5)),
+                    "{label} clipped: {rect:?}, clip {:?}",
+                    shape.clip_rect
+                );
+            }
+            assert!(
+                text_rect(output, "Cancel").right() < text_rect(output, "Create turntable").left()
+            );
+            assert!(
+                text_rect(output, "FIRST FRAME").right() < text_rect(output, "LAST FRAME").left()
+            );
+            for shape in &output.shapes {
+                if let egui::epaint::Shape::Rect(rect) = &shape.shape
+                    && rect.fill == SURFACE
+                    && rect.rect.width() > 400.
+                    && rect.rect.height() < 100.
+                {
+                    assert!(
+                        shape.clip_rect.contains_rect(rect.rect.shrink(0.5)),
+                        "Card clipped: {:?}",
+                        rect.rect
+                    );
+                }
+            }
+            if std::env::var_os("BEAVER_TURNTABLE_UI_QA").is_some() && size.x == 1440. {
+                export_meshes(&ctx, &frames, size, "model");
+            }
+            click(
+                &mut app,
+                &ctx,
+                size,
+                text_rect(output, "Orbit camera").center(),
+            );
+            assert!(app.timeline.turntable_draft.as_ref().unwrap().mode == Mode::Camera);
+            let camera = draw(&mut app, &ctx, size, vec![]);
+            text_rect(&camera, "Y · Horizontal orbit");
+            if std::env::var_os("BEAVER_TURNTABLE_UI_QA").is_some() && size.x == 1440. {
+                frames.push(camera.clone());
+                export_meshes(&ctx, &frames, size, "camera");
+            }
+            click(
+                &mut app,
+                &ctx,
+                size,
+                text_rect(&camera, "Create turntable").center(),
+            );
+            assert!(!app.timeline.turntable_open);
+            assert!(app.doc.turntable.as_ref().unwrap().mode == Mode::Camera);
+            app.timeline.turntable_open = true;
+            draw(&mut app, &ctx, size, vec![]);
+            let active = draw(&mut app, &ctx, size, vec![]);
+            text_rect(&active, "Apply changes");
+            click(&mut app, &ctx, size, text_rect(&active, "Remove").center());
+            assert!(app.doc.turntable.is_none());
+            assert!(!app.timeline.turntable_open);
+            app.timeline.turntable_open = true;
+            draw(&mut app, &ctx, size, vec![]);
+            let output = draw(&mut app, &ctx, size, vec![]);
+            click(&mut app, &ctx, size, text_rect(&output, "Cancel").center());
+            assert!(app.doc.turntable.is_none());
+            assert!(!app.timeline.turntable_open);
+        }
+    }
 }

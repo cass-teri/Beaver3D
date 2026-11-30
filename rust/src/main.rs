@@ -46,9 +46,9 @@ mod studio_presets;
 mod style_finish;
 mod texture_editor;
 mod theme;
+mod timeline;
 #[cfg(test)]
 mod ui_test_support;
-mod timeline;
 mod upsample;
 mod usd;
 mod viewport;

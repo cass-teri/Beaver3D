@@ -5,35 +5,6 @@ use std::collections::BTreeMap;
 
 type MeshSample = ([V3; 3], [V3; 3]);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rebasing_free_flight_camera_preserves_world_eye_and_target() {
-        let doc = Document::sphere();
-        let geometry = Geometry::capture(&doc);
-        let camera = Camera {
-            target: [1., -2., 3.],
-            pan: [0.2, -0.4],
-            ..Default::default()
-        };
-        let (old_center, old_extent) = doc.bounds();
-        let new_bounds = ([2., -3., 1.], 7.);
-        let moved = geometry.rebase_camera(camera.clone(), new_bounds);
-        for (before, after) in [(camera.eye(), moved.eye()), (camera.target, moved.target)] {
-            let before = add(old_center, mul(before, old_extent * 0.5));
-            let after = add(new_bounds.0, mul(after, new_bounds.1 * 0.5));
-            assert!(
-                before
-                    .into_iter()
-                    .zip(after)
-                    .all(|(a, b)| (a - b).abs() < 1e-5)
-            );
-        }
-    }
-}
-
 pub(crate) struct Geometry {
     bounds: (V3, f32),
     models: BTreeMap<u64, Model>,
@@ -134,5 +105,34 @@ pub(crate) fn interpolate_samples(
         let triangle = &mut target.triangles[index];
         triangle.positions = std::array::from_fn(|i| blend(positions[i], source.positions[i]));
         triangle.normals = std::array::from_fn(|i| unit(blend(normals[i], source.normals[i])));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebasing_free_flight_camera_preserves_world_eye_and_target() {
+        let doc = Document::sphere();
+        let geometry = Geometry::capture(&doc);
+        let camera = Camera {
+            target: [1., -2., 3.],
+            pan: [0.2, -0.4],
+            ..Default::default()
+        };
+        let (old_center, old_extent) = doc.bounds();
+        let new_bounds = ([2., -3., 1.], 7.);
+        let moved = geometry.rebase_camera(camera.clone(), new_bounds);
+        for (before, after) in [(camera.eye(), moved.eye()), (camera.target, moved.target)] {
+            let before = add(old_center, mul(before, old_extent * 0.5));
+            let after = add(new_bounds.0, mul(after, new_bounds.1 * 0.5));
+            assert!(
+                before
+                    .into_iter()
+                    .zip(after)
+                    .all(|(a, b)| (a - b).abs() < 1e-5)
+            );
+        }
     }
 }

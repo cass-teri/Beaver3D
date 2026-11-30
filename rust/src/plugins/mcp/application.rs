@@ -345,12 +345,11 @@ impl BeaverApp {
                 if values.get("time").is_some() {
                     number(values, "time", 0., -1e10, 1e10)?;
                 }
-                if let Some(v) = values.get("subdivisionLevels") {
-                    if v.as_u64()
+                if let Some(v) = values.get("subdivisionLevels")
+                    && v.as_u64()
                         .is_none_or(|v| v > crate::usd::MAX_SUBDIVISION_LEVEL as u64)
-                    {
-                        return Err("Invalid subdivisionLevels.".into());
-                    }
+                {
+                    return Err("Invalid subdivisionLevels.".into());
                 }
                 if let Some(variants) = values.get("variants") {
                     let variants = variants.as_array().ok_or("variants must be an array.")?;
@@ -679,14 +678,14 @@ impl BeaverApp {
             }
             light.intensity = number(values, "intensity", light.intensity as f64, 0., 1e12)? as f32;
             light.enabled = boolean(values, "enabled", light.enabled)?;
-            if let Some(role) = &light.studio_role {
-                if values.get("intensity").is_some() {
-                    crate::apply_setting(
-                        &mut self.settings,
-                        &format!("{role}Intensity"),
-                        json!(light.intensity),
-                    );
-                }
+            if let Some(role) = &light.studio_role
+                && values.get("intensity").is_some()
+            {
+                crate::apply_setting(
+                    &mut self.settings,
+                    &format!("{role}Intensity"),
+                    json!(light.intensity),
+                );
             }
             light.install(&mut self.doc, index);
         } else {

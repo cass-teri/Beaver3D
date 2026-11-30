@@ -2,6 +2,8 @@
 use crate::denoise::Rect;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+// Written by tools/train_upsampler.py, which prints more digits than f32 keeps.
+#[allow(clippy::excessive_precision)]
 const FILTERS: [[f32; 9]; 20] = include!("upsample_filters.in");
 
 fn orientation(patch: &[[f32; 4]; 9]) -> usize {

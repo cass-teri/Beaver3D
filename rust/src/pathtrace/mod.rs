@@ -1126,6 +1126,7 @@ impl TraceScene {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stylized_surface(
         &self,
         s: &Surface,
@@ -1440,6 +1441,7 @@ impl TraceScene {
     }
 
     // Direct light removed by occluders, expressed as scene-linear radiance.
+    #[allow(clippy::too_many_arguments)]
     fn direct_shadow_loss(
         &self,
         surface: &Surface,
@@ -2920,8 +2922,8 @@ impl Film {
                         sum[3]
                     };
                     let mut pixel = sum;
-                    for c in 0..3 {
-                        pixel[c] /= weight.max(1e-20);
+                    for value in &mut pixel[..3] {
+                        *value /= weight.max(1e-20);
                     }
                     pixel
                 })

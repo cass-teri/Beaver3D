@@ -394,7 +394,7 @@ fn layer<'n>(geometry: &'n Node, element: &str, index: i64) -> Option<&'n Node> 
 impl Mesh {
     fn read(geometry: &Node, warnings: &mut Warnings) -> Option<Self> {
         let flat = geometry.field("Vertices")?.f64s()?;
-        let positions: Vec<D3> = flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let positions: Vec<D3> = flat.as_chunks::<3>().0.to_vec();
         let indices = geometry.field("PolygonVertexIndex")?.i32s()?;
         let mut polygons = Vec::new();
         let mut vertex = Vec::with_capacity(indices.len());

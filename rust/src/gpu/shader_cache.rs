@@ -363,7 +363,6 @@ fn compiler() -> Result<(libloading::Library, Dxc::IDxcCompiler3), String> {
     .ok()
     .map_err(|error| format!("DxcCreateInstance: {error}"))?;
     let compiler = compiler.ok_or("DxcCreateInstance returned no compiler")?;
-    drop(create);
     Ok((library, compiler))
 }
 
