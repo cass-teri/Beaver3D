@@ -931,13 +931,11 @@ mod tests {
             ImageMap::from_texture(DynamicImage::ImageRgb8(source), true, false).resized(0.5);
         assert!(compact.compact.is_some());
         assert_eq!([compact.width, compact.height], [float.width, float.height]);
-        for i in 0..compact.texel_count() {
-            for c in 0..4 {
+        assert_eq!(compact.texel_count(), float.pixels.len());
+        for (i, pixel) in float.pixels.iter().enumerate() {
+            for (c, (texel, pixel)) in compact.texel(i).iter().zip(pixel).enumerate() {
                 // Re-quantised to the nearest 8-bit code of the same transfer curve.
-                assert!(
-                    (compact.texel(i)[c] - float.pixels[i][c]).abs() < 0.01,
-                    "{i} {c}"
-                );
+                assert!((texel - pixel).abs() < 0.01, "{i} {c}");
             }
         }
     }

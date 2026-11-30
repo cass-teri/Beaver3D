@@ -459,10 +459,10 @@ impl Mesh {
             .filter(|_| layer.text("ReferenceInformationType") != Some("Direct"));
         let mut out = Vec::with_capacity(self.vertex.len() * stride);
         for (polygon, &(start, end)) in self.polygons.iter().enumerate() {
-            for corner in start..end {
+            for (corner, &vertex) in (start..end).zip(&self.vertex[start..end]) {
                 let i = match mapping {
                     "ByPolygonVertex" => corner,
-                    "ByVertice" | "ByVertex" | "ByControlPoint" => self.vertex[corner],
+                    "ByVertice" | "ByVertex" | "ByControlPoint" => vertex,
                     "ByPolygon" => polygon,
                     "AllSame" => 0,
                     other => {

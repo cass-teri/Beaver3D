@@ -797,8 +797,8 @@ mod tests {
             .unwrap()
             .positions(1., &|| false)
             .unwrap();
-        for v in 0..n {
-            let q = fields.q[v];
+        assert_eq!(fields.q.len(), n);
+        for (v, &q) in fields.q.iter().enumerate() {
             let (a, _) = compat_orientation(dir, [0., 0., 1.], q, [0., 0., 1.]);
             let aligned = dot(a, q).abs().max(dot(cross([0., 0., 1.], a), q).abs());
             assert!(aligned > 0.99, "vertex {v}: {q:?}");
