@@ -290,8 +290,15 @@ fn application_tools() -> Vec<Value> {
         ),
         (
             "animation",
-            "Inspect via get_application_state animation; seek a frame, play/pause, select a track or take, configure range/playback, mute/solo tracks, or start a frame sequence into an absolute new directory. Configure values: start/end integer frames, step positive integer, exr boolean, speed (0.01..100), reverse boolean, repeat once/loop/ping_pong, muted/solo boolean. Sequence start returns immediately; poll render progress. Track/take are zero-based.",
-            vec!["seek", "play", "pause", "configure", "render_sequence"],
+            "Inspect via get_application_state animation; seek a frame, play/pause, select a track or take, configure range/playback, mute/solo tracks, or start a frame sequence into an absolute new directory. Configure values: start/end integer frames, step positive integer, exr boolean, speed (0.01..100), reverse boolean, repeat once/loop/ping_pong, muted/solo boolean. Sequence start returns immediately; poll render progress. Track/take are zero-based. turntable configures a procedural track, including static models: values enabled boolean (false restores the starting pose), mode model/camera, model id, axis x/y/z (model world axis; camera orbits horizontally), degrees signed sweep (default 360), start/end integer frames (default 0..119), fps 0.1..240 (default 24). Closing view is omitted for seamless loops. Scrub/play/render_sequence also work without imported animation; live tracks follow the turntable time.",
+            vec![
+                "seek",
+                "play",
+                "pause",
+                "configure",
+                "render_sequence",
+                "turntable",
+            ],
             json!({"frame":{"type":"number"},"track":integer(),"take":integer(),"values":{"type":"object"},"path":string()}),
         ),
         (

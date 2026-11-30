@@ -28,7 +28,7 @@ use crate::{
     section,
     viewport::Camera,
 };
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use server::{Call, Server};
@@ -1246,11 +1246,11 @@ impl McpServer {
             (Some(server), _) => {
                 ui.label(
                     RichText::new(format!("• Listening on 127.0.0.1:{}", server.port))
-                        .color(Color32::from_rgb(130, 190, 140)),
+                        .color(crate::theme::SUCCESS),
                 );
             }
             (None, Some(error)) => {
-                ui.label(RichText::new(error).color(Color32::from_rgb(220, 120, 110)));
+                ui.label(RichText::new(error).color(crate::theme::ERROR));
                 if controls::button(ui, "Retry").clicked() {
                     self.start(host.egui().clone());
                 }
@@ -1439,7 +1439,7 @@ impl McpServer {
                     let line = entry.text.replace('→', "->");
                     let text = RichText::new(format!("{line}  ·  {}", ago(entry.at))).small();
                     ui.label(if entry.error {
-                        text.color(Color32::from_rgb(220, 120, 110))
+                        text.color(crate::theme::ERROR)
                     } else {
                         text
                     });

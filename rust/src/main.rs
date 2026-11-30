@@ -45,6 +45,9 @@ mod spacemouse;
 mod studio_presets;
 mod style_finish;
 mod texture_editor;
+mod theme;
+#[cfg(test)]
+mod ui_test_support;
 mod timeline;
 mod upsample;
 mod usd;
@@ -139,19 +142,7 @@ struct BeaverApp {
 impl BeaverApp {
     /// Layout tests apply this too: its spacing changes widget sizes.
     pub(crate) fn apply_style(ctx: &egui::Context) {
-        ctx.set_theme(egui::Theme::Dark);
-        let mut style = (*ctx.style()).clone();
-        style.visuals = egui::Visuals::dark();
-        style.visuals.panel_fill = Color32::from_rgb(29, 31, 35);
-        style.visuals.window_fill = Color32::from_rgb(34, 36, 40);
-        style.visuals.extreme_bg_color = Color32::from_rgb(21, 23, 27);
-        style.visuals.selection.bg_fill = Color32::from_rgb(82, 62, 43);
-        style.visuals.selection.stroke = egui::Stroke::new(1_f32, ACCENT);
-        style.visuals.widgets.active.bg_fill = Color32::from_rgb(112, 78, 44);
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(59, 62, 69);
-        style.spacing.item_spacing = egui::vec2(8., 8.);
-        style.spacing.button_padding = egui::vec2(12., 6.);
-        ctx.set_style_of(egui::Theme::Dark, style);
+        theme::apply(ctx);
     }
 
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -667,7 +658,7 @@ impl BeaverApp {
         default: f32,
     ) {
         let mut value = self.number(key, default);
-        ui.label(RichText::new(label).size(11.).color(Color32::GRAY));
+        ui.label(RichText::new(label).size(11.).color(theme::MUTED));
         if controls::slider(ui, egui::Slider::new(&mut value, range)).changed() {
             apply_setting(&mut self.settings, key, json!(value));
             self.dirty = true;
@@ -676,7 +667,7 @@ impl BeaverApp {
     }
     fn material_slider(&mut self, ui: &mut egui::Ui, key: &str, label: &str, default: f32) {
         let mut value = input(&self.doc.materials[self.selected], key, [default; 3])[0];
-        ui.label(RichText::new(label).size(11.).color(Color32::GRAY));
+        ui.label(RichText::new(label).size(11.).color(theme::MUTED));
         if controls::slider(
             ui,
             egui::Slider::new(&mut value, 0.0..=1.0).clamping(egui::SliderClamping::Edits),
@@ -964,8 +955,13 @@ impl eframe::App for BeaverApp {
                 }
             }
         }
+        self.draw_workspace_viewport(ctx);
+    }
+}
+impl BeaverApp {
+    pub(crate) fn draw_workspace_viewport(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(21, 23, 27)))
+            .frame(egui::Frame::NONE.fill(theme::BACKGROUND))
             .show(ctx, |ui| {
                 let mut available = ui.max_rect();
                 if self.show_render && self.has_render_preview() {
@@ -1102,7 +1098,7 @@ impl eframe::App for BeaverApp {
                     egui::Align2::LEFT_TOP,
                     "3D VIEW  /  STUDIO",
                     egui::FontId::proportional(11.),
-                    Color32::GRAY,
+                    theme::MUTED,
                 );
                 painter.text(
                     rect.right_top() + egui::vec2(-22., 23.),
@@ -1113,7 +1109,7 @@ impl eframe::App for BeaverApp {
                         "PERSPECTIVE"
                     },
                     egui::FontId::proportional(10.),
-                    Color32::GRAY,
+                    theme::MUTED,
                 );
                 if self.grid {
                     let r = rect.shrink2(egui::vec2(rect.width() * 0.13, rect.height() * 0.12));
@@ -1141,7 +1137,7 @@ impl eframe::App for BeaverApp {
                         "RASTER PREVIEW   /   BASE SURFACE"
                     },
                     egui::FontId::proportional(10.),
-                    Color32::from_gray(100),
+                    theme::MUTED,
                 );
             });
     }
@@ -1181,12 +1177,7 @@ pub(crate) fn apply_setting(settings: &mut Value, key: &str, value: Value) {
     settings[key] = value;
 }
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .size(10.)
-            .strong()
-            .color(Color32::from_gray(150)),
-    );
+    theme::section(ui, title);
 }
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();

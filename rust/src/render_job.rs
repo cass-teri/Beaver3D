@@ -65,6 +65,10 @@ impl Sampling {
         let time = document.usd.as_ref().and_then(|usd| usd["time"].as_f64());
         let bits = time.filter(|time| *time != 0.).unwrap_or(0.).to_bits();
         let seed = (bits as u32) ^ ((bits >> 32) as u32).wrapping_mul(0x9e3779b9);
+        let seed = document.turntable.as_ref().map_or(seed, |track| {
+            let bits = (track.frame / track.fps).to_bits();
+            seed ^ (bits as u32) ^ ((bits >> 32) as u32).wrapping_mul(0x9e3779b9)
+        });
         document.animations.iter().fold(seed, |seed, clip| {
             let bits = (clip.frame / clip.fps).to_bits();
             seed.rotate_left(7)
@@ -192,7 +196,7 @@ enum Export {
 }
 
 pub(crate) struct Sequence {
-    pub animation: usize,
+    pub animation: Option<usize>,
     pub take: usize,
     /// Other unmuted timeline tracks `(animation, take)`, evaluated at the same
     /// moment as each primary frame and held at their take's ends.
@@ -275,17 +279,29 @@ impl RenderJob {
             .samples
             .checked_mul(count)
             .ok_or("Animation sample count is too large")?;
-        let clip = request
-            .document
-            .animations
-            .get(sequence.animation)
-            .ok_or("Missing FBX animation")?;
-        let (start, end) = clip.range(sequence.take)?;
-        if (sequence.start as f64) < start || (sequence.end as f64) > end {
-            return Err("Animation range is outside the selected take".into());
+        if let Some(animation) = sequence.animation {
+            let clip = request
+                .document
+                .animations
+                .get(animation)
+                .ok_or("Missing FBX animation")?;
+            let (start, end) = clip.range(sequence.take)?;
+            if (sequence.start as f64) < start || (sequence.end as f64) > end {
+                return Err("Animation range is outside the selected take".into());
+            }
+        } else {
+            let track = request
+                .document
+                .turntable
+                .as_ref()
+                .ok_or("Missing turntable track")?;
+            track.validate(&request.document)?;
+            if sequence.start < track.start || sequence.end > track.end {
+                return Err("Sequence range is outside the turntable track".into());
+            }
         }
         for &(animation, take) in &sequence.others {
-            if animation == sequence.animation {
+            if Some(animation) == sequence.animation {
                 return Err("An animation track is listed twice".into());
             }
             request
@@ -522,20 +538,31 @@ fn run_sequence(
     if !state.pause.checkpoint(&state.cancel) {
         return Outcome::Cancelled;
     }
-    let clip = &request.document.animations[sequence.animation];
+    let primary = sequence.animation.map(|i| &request.document.animations[i]);
+    let fps = request
+        .document
+        .turntable
+        .as_ref()
+        .map_or_else(|| primary.unwrap().fps, |t| t.fps);
+    let tracks: Vec<_> = sequence
+        .animation
+        .map(|i| (i, sequence.take))
+        .into_iter()
+        .chain(sequence.others.iter().copied())
+        .collect();
     let manifest = serde_json::json!({
-        "version": 1, "source": clip.name, "take": clip.takes[sequence.take].name,
-        "sourceFramesPerSecond": clip.fps, "outputFramesPerSecond": clip.fps / f64::from(sequence.step),
+        "version": 1,
+        "source": primary.map_or("Turntable", |c| c.name.as_str()),
+        "take": primary.map_or("Turntable", |c| c.takes[sequence.take].name.as_str()),
+        "sourceFramesPerSecond": fps, "outputFramesPerSecond": fps / f64::from(sequence.step),
         "firstFrame": sequence.start, "lastFrame": sequence.start + i64::from(count - 1) * i64::from(sequence.step),
         "step": sequence.step, "plannedFrames": count, "imageSize": request.output_rect().size(),
         "format": if sequence.exr { "linear OpenEXR" } else { "display PNG" },
-        "tracks": std::iter::once((sequence.animation, sequence.take))
-            .chain(sequence.others.iter().copied())
-            .map(|(animation, take)| {
-                let clip = &request.document.animations[animation];
-                serde_json::json!({ "source": clip.name, "take": clip.takes[take].name })
-            })
-            .collect::<Vec<_>>(),
+        "turntable": request.document.turntable,
+        "tracks": tracks.iter().map(|&(animation, take)| {
+            let clip = &request.document.animations[animation];
+            serde_json::json!({ "source": clip.name, "take": clip.takes[take].name })
+        }).collect::<Vec<_>>(),
     });
     let write_manifest = (|| -> Result<(), String> {
         use std::io::Write;
@@ -555,14 +582,16 @@ fn run_sequence(
             return Outcome::Cancelled;
         }
         let frame = sequence.start + i64::from(index) * i64::from(sequence.step);
-        if let Err(error) =
-            request
-                .document
-                .evaluate_fbx_frame(sequence.animation, sequence.take, frame as f64)
-        {
-            return Outcome::Failed(format!("Frame {frame}: {error}"));
+        if let Some(animation) = sequence.animation {
+            if let Err(error) =
+                request
+                    .document
+                    .evaluate_fbx_frame(animation, sequence.take, frame as f64)
+            {
+                return Outcome::Failed(format!("Frame {frame}: {error}"));
+            }
         }
-        let seconds = frame as f64 / request.document.animations[sequence.animation].fps;
+        let seconds = frame as f64 / fps;
         for &(animation, take) in &sequence.others {
             let clip = &request.document.animations[animation];
             let local = clip
@@ -573,6 +602,14 @@ fn run_sequence(
             {
                 return Outcome::Failed(format!("Frame {frame}: {error}"));
             }
+        }
+        if let Some(turntable) = request.document.turntable.clone() {
+            if let Err(error) =
+                turntable.apply(&mut request.document, &mut request.camera, frame as f64)
+            {
+                return Outcome::Failed(format!("Frame {frame}: {error}"));
+            }
+            request.document.turntable.as_mut().unwrap().frame = frame as f64;
         }
         state.final_image.lock().unwrap().take();
         state.final_alpha.lock().unwrap().take();
@@ -1764,7 +1801,7 @@ pub(crate) mod tests {
             request.document.framing_bounds = Some(([1., 0.5, 0.], 5.));
             let temp = tempfile::tempdir().unwrap();
             let sequence = Sequence {
-                animation: 0,
+                animation: Some(0),
                 take: 0,
                 others: Vec::new(),
                 start: 0,
@@ -1805,7 +1842,7 @@ pub(crate) mod tests {
         request.assets = SceneAssets::new(&request.document);
         let temp = tempfile::tempdir().unwrap();
         let sequence = |start, end, step| Sequence {
-            animation: 0,
+            animation: Some(0),
             take: 0,
             others: Vec::new(),
             start,

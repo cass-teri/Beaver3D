@@ -29,7 +29,7 @@ not change it.
 | Color management | `display_transform`: aces, ocio, load_lut, clear_lut. These bake the display tables instead of requiring initialization in a panel. Inspect display/view/input choices in application state. |
 | Presets | `load_preset` merges a render-settings preset; `project` save_preset writes one. `studio_preset` lists/applies/captures/removes named lighting presets or loads/saves a full studio JSON file. |
 | Stills | `render`, `get_render`, `pause_render`, `resume_render`, `cancel_render`, `save_render`, `compare_to_reference`. Preview width/sample overrides apply to one render. |
-| Animation | `animation`: seek, play, pause, configure tracks/takes/range/repeat/speed/mute/solo, render_sequence into a new directory. |
+| Animation | `animation`: seek, play, pause, configure tracks/takes/range/repeat/speed/mute/solo, turntable, render_sequence into a new directory. Turntables work with static models and imported animation. |
 | Special exports | `render_export`: deep or layered EXR. `export_sequence`: start GIF/MP4 encoding or cancel it. These use the same renderer/encoder jobs as the panels. |
 | Send to ZBrush/Painter | `send_to_app`: zbrush, painter, cancel. Optional `models` (ids) and, for Painter, `new_project`. ZBrush SubTools update in place; Painter reloads the linked project's mesh or creates a new project, then transfers textures and OpenPBR materials into editable Beaver3D groups. Existing paint layers stay. Requires Painter 12.1+; maps on shader-only parameters are retained in labelled data channels and reported. Painter projects are never saved. Progress and the last result are in `get_application_state` status `send`. |
 | Plugins | `plugin`: enable, disable, configure. Auto Retopology (`auto_retopology`) and Auto UV (`auto_uv`) also support start, cancel, revert and export for a `model` id. Auto UV lays out new UVs (keeping a retopologized model's quads); its revert restores the UVs from before. Export writes the rebuilt or unwrapped mesh with its quads and UVs to a new `.usda`, `.usd`, `.usdc` (USD with OpenPBR materials; texture maps are not written) or `.obj` path. Application state reports settings, job progress and Auto UV's last result. MCP cannot disable or reconfigure its own access control. |
@@ -68,6 +68,37 @@ already imported older project must be reimported or reevaluated to recover came
 metadata that the older importer discarded. Reevaluation uses the retained USD
 source and validates frame, variant and subdivision choices; it is unavailable
 after model placement/append edits or with FBX timeline animation, matching the UI.
+
+## Model turntables
+
+In the app, open **View → Turntable…** in the viewport toolbar, choose **Rotate model** or
+**Orbit camera**, choose a target model, set the frame range and FPS, and click
+**Create turntable**. Use the timeline to scrub, play, or render the In–Out range.
+The turntable lane opens its controls again. **Apply changes** updates the track;
+**Remove** restores its captured orientation or camera. The dialog shows the frame
+count and duration, with separate sweep and direction controls.
+Turntable settings and the playhead are saved in portable projects.
+
+Through MCP, first inspect `get_application_state` with `section: "models"`.
+Then call `animation` with these arguments, replacing `model` with the desired id:
+
+```json
+{"action":"turntable","values":{"mode":"model","model":0,"axis":"y","degrees":360,"start":0,"end":119,"fps":24}}
+```
+
+`mode: "camera"` orbits horizontally around the model's pivot. Model rotation
+supports world axes `x`, `y`, and `z`, leaving lights and other models fixed.
+A negative `degrees` reverses the sweep. The inclusive range above renders 120
+views at 3° intervals, omitting the duplicated closing view for seamless looping.
+Imported animation tracks follow the turntable's time in seconds, respecting
+mute/solo and holding their poses outside their take ranges.
+
+Use the usual `seek`, `play`, `pause`, and `configure` actions, followed by
+`render_sequence` with a new absolute output directory. `configure` can trim the
+render range, set `step`, or select linear EXR with `exr: true`. Poll render status;
+then use `export_sequence` for GIF/MP4 as with any other rendered sequence. Rendering
+uses a scene snapshot and preserves the editor's current pose and camera.
+Disable through `animation` with `action: "turntable", values: {"enabled": false}`.
 
 ## Change and file behavior
 

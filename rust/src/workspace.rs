@@ -60,45 +60,65 @@ impl BeaverApp {
     fn project_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("menu")
             .exact_height(48.)
+            .frame(theme::bar(8))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("Beaver3D").size(18.).strong());
-                    ui.separator();
-                    ui.menu_button("File", |ui| {
-                        ui.set_width(220.);
-                        self.project_menu(ui);
-                        ui.separator();
-                        self.studio_preset_menu(ui);
+                let action_style = ui.style().clone();
+                egui::MenuBar::new()
+                    .config(egui::containers::menu::MenuConfig::new().style(controls::menu_style))
+                    .style(|style: &mut egui::Style| {
+                        egui::containers::menu::menu_style(style);
+                        style.spacing.button_padding = egui::vec2(10., 6.);
+                    })
+                    .ui(ui, |ui| {
+                        ui.menu_button("File", |ui| {
+                            ui.set_width(220.);
+                            self.project_menu(ui);
+                            ui.separator();
+                            self.studio_preset_menu(ui);
+                        });
+                        ui.menu_button("Plugins", |ui| self.plugins_menu(ui));
+                        ui.scope(|ui| {
+                            ui.set_style(action_style);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            self.output_job.is_none() && !self.import_in_progress(),
+                                            egui::Button::new(
+                                                RichText::new("Render").color(Color32::BLACK),
+                                            )
+                                            .fill(controls::OUTPUT),
+                                        )
+                                        .on_hover_text("F12")
+                                        .clicked()
+                                    {
+                                        self.begin_render(ctx);
+                                    }
+                                    if self.layered_render_available()
+                                        && ui.button("Render EXR layers…").clicked()
+                                    {
+                                        self.begin_layered_render(ctx);
+                                    }
+                                    if self.output_image.is_some()
+                                        && ui.button("Save PNG…").clicked()
+                                    {
+                                        self.save_render();
+                                    }
+                                    if self.output_linear.is_some()
+                                        && ui.button("Save EXR…").clicked()
+                                    {
+                                        self.save_linear_render();
+                                    }
+                                    if self.unsaved {
+                                        ui.label(
+                                            RichText::new("Unsaved changes").small().color(ACCENT),
+                                        );
+                                    }
+                                },
+                            );
+                        });
                     });
-                    ui.menu_button("Plugins", |ui| self.plugins_menu(ui));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                self.output_job.is_none() && !self.import_in_progress(),
-                                egui::Button::new(RichText::new("Render").color(Color32::BLACK))
-                                    .fill(controls::OUTPUT),
-                            )
-                            .on_hover_text("F12")
-                            .clicked()
-                        {
-                            self.begin_render(ctx);
-                        }
-                        if self.layered_render_available()
-                            && ui.button("Render EXR layers…").clicked()
-                        {
-                            self.begin_layered_render(ctx);
-                        }
-                        if self.output_image.is_some() && ui.button("Save PNG…").clicked() {
-                            self.save_render();
-                        }
-                        if self.output_linear.is_some() && ui.button("Save EXR…").clicked() {
-                            self.save_linear_render();
-                        }
-                        if self.unsaved {
-                            ui.label(RichText::new("Unsaved changes").small().color(ACCENT));
-                        }
-                    });
-                });
             });
     }
 
@@ -133,6 +153,7 @@ impl BeaverApp {
         }
         egui::TopBottomPanel::bottom("status")
             .exact_height(34.)
+            .frame(theme::bar(4))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -514,6 +535,7 @@ impl BeaverApp {
     fn viewport_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("viewport-tools")
             .exact_height(40.)
+            .frame(theme::bar(6))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     use panel_icons::Icon;
@@ -560,6 +582,7 @@ impl BeaverApp {
                     }
                     self.panels_menu(ui);
                     ui.menu_button(Icon::Presets.symbol(), |ui| {
+                        controls::menu_style(ui.style_mut());
                         ui.set_width(220.);
                         if ui.button("Save view").clicked() {
                             self.saved_view = Some(self.camera.clone());
@@ -580,6 +603,11 @@ impl BeaverApp {
                             ui.close();
                         }
                         self.scene_cameras_menu(ui);
+                        ui.separator();
+                        if controls::button(ui, "Turntable…").clicked() {
+                            self.timeline.turntable_open = true;
+                            ui.close();
+                        }
                         ui.separator();
                         if ui
                             .checkbox(&mut self.wire, "Wireframe overlay")
@@ -753,6 +781,164 @@ fn progress_color(fraction: f32) -> Color32 {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn top_level_menus_use_menu_bar_styling_and_open_without_changing_the_scene() {
+        for width in [1000., 1440.] {
+            let mut app = model_editor::tests::app();
+            let before = json!(app.doc);
+            let ctx = egui::Context::default();
+            BeaverApp::apply_style(&ctx);
+            panel_icons::install(&ctx);
+            let draw = |app: &mut BeaverApp, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 680.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.project_bar(ctx);
+                        app.viewport_toolbar(ctx);
+                    },
+                )
+            };
+            let text = |output: &egui::FullOutput, label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        if let egui::epaint::Shape::Text(t) = &s.shape {
+                            if t.galley.text() == label {
+                                return Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                            }
+                        }
+                        None
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label} at width {width}"))
+            };
+            let mut frames = Vec::new();
+            for _ in 0..12 {
+                frames.push(draw(&mut app, vec![]));
+            }
+            let idle = frames.last().unwrap();
+            let framed = |label: &str| {
+                let at = text(idle, label).center();
+                idle.shapes.iter().any(|s| {
+                    matches!(&s.shape,egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(at) && r.rect.width()<180. && r.rect.height()<40.
+                    && (r.fill.a()>0 || r.stroke.width>0.))
+                })
+            };
+            assert!(
+                !idle
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t)
+                if t.galley.text()=="Beaver3D"))
+            );
+            assert!(
+                text(idle, "File").left() < 48.,
+                "File should start the menu bar"
+            );
+            assert!(!framed("File"), "File still looks like an action button");
+            assert!(
+                !framed("Plugins"),
+                "Plugins still looks like an action button"
+            );
+            assert!(
+                !idle
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t)
+                if t.galley.text()=="Turntable…"))
+            );
+            assert!(framed("Render"));
+            assert!(text(idle, "Render").right() < width);
+            let click_frames = std::cell::RefCell::new(Vec::new());
+            let click = |app: &mut BeaverApp, at: egui::Pos2| {
+                for pressed in [true, false] {
+                    let frame = draw(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(at),
+                            egui::Event::PointerButton {
+                                pos: at,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                    );
+                    click_frames.borrow_mut().push(frame);
+                }
+            };
+            click(&mut app, text(idle, "File").center());
+            let mut file_frames = frames.clone();
+            file_frames.extend(click_frames.borrow_mut().drain(..));
+            for _ in 0..12 {
+                file_frames.push(draw(
+                    &mut app,
+                    vec![egui::Event::PointerMoved(egui::pos2(width * 0.5, 600.))],
+                ));
+            }
+            let file = file_frames.last().unwrap();
+            for label in [
+                "Import scene…",
+                "Append model…",
+                "Open project…",
+                "Save project",
+                "Save studio preset…",
+            ] {
+                let rect = text(file, label);
+                assert!(
+                    file.shapes.iter().all(
+                        |s| !matches!(&s.shape,egui::epaint::Shape::Rect(r)
+                    if r.rect.contains_rect(rect.shrink(0.5)) && r.rect.height()<40. && r.rect.width()<300.
+                    && (r.fill.a()>0 || r.stroke.width>0.))
+                    ),
+                    "{label} is still a boxed action button"
+                );
+                assert!(
+                    (rect.left() - text(file, "Import scene…").left()).abs() < 1.,
+                    "{label} is not left-aligned"
+                );
+            }
+            if std::env::var_os("BEAVER_UI_QA").is_some() && width == 1440. {
+                crate::ui_test_support::export_meshes(
+                    &ctx,
+                    &file_frames,
+                    egui::vec2(width, 680.),
+                    "file-menu",
+                );
+            }
+            click(&mut app, egui::pos2(width * 0.5, 600.));
+            let closed = draw(&mut app, vec![]);
+            click(&mut app, text(&closed, "Plugins").center());
+            let plugins = draw(&mut app, vec![]);
+            assert!(
+                plugins
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t)
+                if t.galley.text().contains("MCP Server")))
+            );
+            click(&mut app, egui::pos2(width * 0.5, 600.));
+            let closed = draw(&mut app, vec![]);
+            click(
+                &mut app,
+                text(&closed, panel_icons::Icon::Presets.symbol().text()).center(),
+            );
+            let view = draw(&mut app, vec![]);
+            click(&mut app, text(&view, "Turntable…").center());
+            assert!(app.timeline.turntable_open);
+            assert_eq!(json!(app.doc), before);
+            assert!(!app.unsaved);
+        }
+    }
 
     #[test]
     fn status_bar_pause_resume_and_cancel_buttons_control_the_running_job() {

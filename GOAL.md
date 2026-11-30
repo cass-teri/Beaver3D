@@ -95,6 +95,25 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [x] Preserve command-line streams and make installer verification wait for the GUI executable.
   - [x] Build the Windows release; verify the GUI subsystem, benchmark/error/worker streams and a real USD import; pass all four Windows sequence-export regression tests.
 
+## Workspace appearance
+
+- [x] Extend the turntable's two-tone surface treatment throughout the app while preserving the existing panel and control colours.
+  - [x] Share background, raised-surface, input, border and typography styles across workspace bars, docked/floating inspectors, search results, menus, dialogs and timeline surfaces.
+  - [x] Preserve the original category/action tints and selection colours; keep the turntable's own accent. Verify visible blue Scene and purple Material controls, scene/settings/camera preservation, docking/resizing and complete workspace rendering at 1000×680 and 1440×900.
+  - [x] Pass 403 regressions with 31 environment-dependent tests ignored and the previously documented UV-seam failure excluded.
+  - [x] Build the Windows release in `rust/target/openai-mcp` and refresh the stable MCP bridge. The normal release build cannot replace the executable while the app holds it open; close the running app before updating that output. Live validation through MCP remains unavailable while its server is off.
+  - [x] Use egui's MenuBar for File and Plugins, retain action-button styling for commands, and remove the app name/separator so File starts the bar. Pass seven workspace/menu/palette checks at 1000 and 1440 pt widths, including popup opening, command access and scene preservation. Build the Windows release in `rust/target/menu-bar` and refresh the stable MCP bridge; the normal and `openai-mcp` release executables are locked by running apps.
+  - [x] Preserve native flat menu rows when applying category tints, use compact spacing and hover-only command frames, and carry that style into nested popups. Verify actual File-menu rendering, left alignment, absent resting command boxes, menu access and panel colours in all seven workspace checks. Build only in `rust/target/menu-bar` and refresh the stable bridge, leaving the running apps and sequence untouched at the user's request.
+
+## Model turntables
+
+- [x] Add model turntables and camera orbits tied to the animation timeline.
+  - [x] Add selected-model world-axis rotation and camera orbit, signed sweeps, frame range/FPS, seamless loops, pose restoration and portable project persistence.
+  - [x] Add a turntable setup window and timeline lane, static-model playback/scrubbing, synchronized imported tracks and dialog-free MCP controls.
+  - [x] Render PNG/linear EXR sequences through the existing cancellable render jobs and GIF/MP4 export workflow, preserving the editor's pose and protecting existing output.
+  - [x] Pass all 16 timeline/turntable checks and all 33 enabled MCP checks (socket checks rerun outside the sandbox); 401 distinct regressions pass across runs, with 31 environment-dependent tests ignored. The previously documented retopology UV-seam test still fails (UV span 0.25032157). Build the normal Windows release and refresh the stable MCP bridge. Relaunch Beaver3D and reconnect the MCP client to activate the feature; live validation in the running app remains pending.
+  - [x] Redesign the authoring window with mode cards, grouped and aligned controls, explicit direction, sweep presets, a frame-count/duration summary, and a consistent action footer. Verify actual egui rendering and create/remove/cancel interactions at 1000×680 and 1440×900, including long subject names; pass all 17 timeline/turntable checks. Build the Windows release in `rust/target/openai-mcp` and refresh the stable MCP bridge; the normal release output remains locked by the running app.
+
 ## FBX import and animation
 
 - [x] Complete FBX scene and animation import.

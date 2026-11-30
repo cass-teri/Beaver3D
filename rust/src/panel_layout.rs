@@ -453,10 +453,12 @@ impl BeaverApp {
     }
 
     fn floating_panel_contents(&mut self, ui: &mut egui::Ui, panel: Panel) {
-        controls::menu(ui, "Dock", |ui| self.panel_actions(ui, panel));
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| self.panel_contents(ui, panel));
+        theme::card().show(ui, |ui| {
+            controls::menu(ui, "Dock", |ui| self.panel_actions(ui, panel));
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.panel_contents(ui, panel));
+        });
     }
 
     fn docked_panel(&mut self, ui: &mut egui::Ui, panel: Panel, side: Side) {
@@ -468,41 +470,44 @@ impl BeaverApp {
             open = true;
             self.reveal_panel = None;
         }
-        let header = ui
-            .horizontal(|ui| {
-                controls::tint(ui, panel.tone());
-                let tint = if open {
+        theme::card().show(ui, |ui| {
+            let header = ui
+                .horizontal(|ui| {
+                    controls::tint(ui, panel.tone());
+                    let tint = if open {
                     Color32::WHITE
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                let label = panel.icon().label(ui, panel.title(), tint);
-                let menu_width =
-                    16. + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
-                let response = ui.add(
-                    egui::Button::new(label)
-                        .selected(open)
-                        .sense(egui::Sense::click_and_drag())
-                        .min_size(egui::vec2((ui.available_width() - menu_width).max(0.), 24.)),
-                );
-                response.dnd_set_drag_payload(panel);
-                if response.clicked() {
-                    open = !open;
-                }
-                ui.menu_button(Icon::Menu.symbol(), |ui| self.panel_actions(ui, panel))
-                    .response
-                    .on_hover_text("Panel options");
-                response
-            })
-            .inner;
-        if let Some(source) = header.dnd_release_payload::<Panel>() {
-            self.dock_panel(*source, side, Some(panel));
-        }
-        ui.data_mut(|data| data.insert_persisted(id, open));
-        if open {
-            ui.push_id(panel, |ui| self.panel_contents(ui, panel));
-            ui.add_space(8.);
-        }
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    let label = panel.icon().label(ui, panel.title(), tint);
+                    let menu_width =
+                        16. + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+                    let response = ui.add(
+                        egui::Button::new(label)
+                            .selected(open)
+                            .sense(egui::Sense::click_and_drag())
+                            .min_size(egui::vec2((ui.available_width() - menu_width).max(0.), 24.)),
+                    );
+                    response.dnd_set_drag_payload(panel);
+                    if response.clicked() {
+                        open = !open;
+                    }
+                    ui.menu_button(Icon::Menu.symbol(), |ui| self.panel_actions(ui, panel))
+                        .response
+                        .on_hover_text("Panel options");
+                    response
+                })
+                .inner;
+            if let Some(source) = header.dnd_release_payload::<Panel>() {
+                self.dock_panel(*source, side, Some(panel));
+            }
+            ui.data_mut(|data| data.insert_persisted(id, open));
+            if open {
+                ui.push_id(panel, |ui| self.panel_contents(ui, panel));
+                ui.add_space(8.);
+            }
+        });
+        ui.add_space(4.);
     }
 
     fn panel_contents(&mut self, ui: &mut egui::Ui, panel: Panel) {

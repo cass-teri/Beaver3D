@@ -211,7 +211,7 @@ impl BeaverApp {
                 "Opacity maps use a 0.5 cutout threshold. Normal maps use tangent-space +Y.",
             )
             .size(11.)
-            .color(Color32::GRAY),
+            .color(theme::MUTED),
         );
     }
     fn advanced_material_controls(&mut self, ui: &mut egui::Ui) {
@@ -490,7 +490,7 @@ impl BeaverApp {
             self.dirty = true;
             self.unsaved = true;
         }
-        ui.label(RichText::new("Radiance HDR, OpenEXR, PNG, JPEG or TIFF. Diffuse lighting and blurred reflections are approximated for preview.").size(11.).color(Color32::GRAY));
+        ui.label(RichText::new("Radiance HDR, OpenEXR, PNG, JPEG or TIFF. Diffuse lighting and blurred reflections are approximated for preview.").size(11.).color(theme::MUTED));
         ui.add_space(12.);
         self.setting_slider(ui, "exposure", "EXPOSURE / EV", -4.0..=4.0, 0.);
     }

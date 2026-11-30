@@ -307,6 +307,7 @@ pub(crate) fn parse(path: &Path, data: &[u8], textures: bool) -> Result<Parsed, 
         environment: None,
         usd: None,
         animations: Vec::new(),
+        turntable: None,
         usd_source: None,
         rebuilt: Vec::new(),
     };

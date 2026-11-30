@@ -10,6 +10,7 @@ use std::{
 };
 
 mod console;
+pub(crate) mod turntable;
 
 struct FrameJob {
     clip: Animation,
@@ -59,6 +60,8 @@ enum Keys {
 }
 
 pub(crate) struct Timeline {
+    pub turntable_open: bool,
+    turntable_draft: Option<turntable::Controls>,
     tracks: Vec<Track>,
     /// The track that sets the frame rate, ruler and render range.
     selected: usize,
@@ -87,6 +90,8 @@ pub(crate) struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Self {
+            turntable_open: false,
+            turntable_draft: None,
             tracks: Vec::new(),
             selected: 0,
             playing: false,
@@ -171,7 +176,7 @@ fn advance(
 impl BeaverApp {
     pub(crate) fn mcp_animation_state(&mut self) -> Value {
         self.sync_tracks();
-        json!({"frame":self.timeline.frame,"fps":self.timeline.fps,"playing":self.timeline.playing,"evaluating":self.timeline_busy(),"selectedTrack":self.timeline.selected,"start":self.timeline.start,"end":self.timeline.end,"step":self.timeline.step,"exr":self.timeline.exr,"speed":self.timeline.speed,"reverse":self.timeline.reverse,"repeat":format!("{:?}",self.timeline.repeat),"rendering":self.timeline.rendering,"tracks":self.doc.animations.iter().enumerate().map(|(i,clip)|json!({"index":i,"name":clip.name,"fps":clip.fps,"take":self.track_pose(i).0,"takes":clip.takes,"muted":self.timeline.tracks[i].muted,"solo":self.timeline.tracks[i].solo})).collect::<Vec<_>>()})
+        json!({"turntable":self.doc.turntable,"frame":self.timeline.frame,"fps":self.timeline.fps,"playing":self.timeline.playing,"evaluating":self.timeline_busy(),"selectedTrack":self.timeline.selected,"start":self.timeline.start,"end":self.timeline.end,"step":self.timeline.step,"exr":self.timeline.exr,"speed":self.timeline.speed,"reverse":self.timeline.reverse,"repeat":format!("{:?}",self.timeline.repeat),"rendering":self.timeline.rendering,"tracks":self.doc.animations.iter().enumerate().map(|(i,clip)|json!({"index":i,"name":clip.name,"fps":clip.fps,"take":self.track_pose(i).0,"takes":clip.takes,"muted":self.timeline.tracks[i].muted,"solo":self.timeline.tracks[i].solo})).collect::<Vec<_>>()})
     }
 
     pub(crate) fn mcp_animation(
@@ -182,8 +187,14 @@ impl BeaverApp {
     ) -> Result<Value, String> {
         use crate::plugins::mcp::application::{boolean, fields, number, path};
         self.sync_tracks();
-        if self.doc.animations.is_empty() {
-            return Err("The scene has no animation tracks.".into());
+        if action == "turntable" {
+            self.configure_turntable(args.get("values").unwrap_or(&json!({})))?;
+            return Ok(self.mcp_animation_state());
+        }
+        let procedural = self.doc.turntable.is_some();
+        let has_track = !self.doc.animations.is_empty();
+        if !has_track && !procedural {
+            return Err("The scene has no animation tracks. Configure a turntable first.".into());
         }
         if !["seek", "play", "pause", "configure", "render_sequence"].contains(&action) {
             return Err("Unknown animation action.".into());
@@ -196,7 +207,14 @@ impl BeaverApp {
                 .ok_or("Invalid animation track.")? as usize,
         };
         let take = match args.get("take") {
-            None => self.track_pose(track).0,
+            None => {
+                if has_track {
+                    self.track_pose(track).0
+                } else {
+                    0
+                }
+            }
+            Some(_) if !has_track => return Err("No imported animation take is available.".into()),
             Some(v) => v
                 .as_u64()
                 .filter(|&n| n < (self.doc.animations[track].takes.len() as u64))
@@ -225,8 +243,16 @@ impl BeaverApp {
         let speed = number(values, "speed", self.timeline.speed, 0.01, 100.)?;
         let reverse = boolean(values, "reverse", self.timeline.reverse)?;
         let exr = boolean(values, "exr", self.timeline.exr)?;
-        let muted = boolean(values, "muted", self.timeline.tracks[track].muted)?;
-        let solo = boolean(values, "solo", self.timeline.tracks[track].solo)?;
+        let muted = boolean(
+            values,
+            "muted",
+            has_track && self.timeline.tracks[track].muted,
+        )?;
+        let solo = boolean(
+            values,
+            "solo",
+            has_track && self.timeline.tracks[track].solo,
+        )?;
         let repeat = match values["repeat"].as_str() {
             None if values.get("repeat").is_none() => self.timeline.repeat,
             Some("once") => Repeat::Once,
@@ -234,17 +260,26 @@ impl BeaverApp {
             Some("ping_pong") => Repeat::PingPong,
             _ => return Err("repeat must be once/loop/ping_pong.".into()),
         };
-        let (lo, hi) = self.doc.animations[track].range(take)?;
-        let default_start = if track == self.timeline.selected && args.get("take").is_none() {
-            self.timeline.start
+        if !has_track && (values.get("muted").is_some() || values.get("solo").is_some()) {
+            return Err("Mute/solo requires an imported animation track.".into());
+        }
+        let (lo, hi) = if let Some(t) = &self.doc.turntable {
+            (t.start as f64, t.end as f64)
         } else {
-            lo.ceil() as i64
+            self.doc.animations[track].range(take)?
         };
-        let default_end = if track == self.timeline.selected && args.get("take").is_none() {
-            self.timeline.end
-        } else {
-            hi.floor() as i64
-        };
+        let default_start =
+            if procedural || (track == self.timeline.selected && args.get("take").is_none()) {
+                self.timeline.start
+            } else {
+                lo.ceil() as i64
+            };
+        let default_end =
+            if procedural || (track == self.timeline.selected && args.get("take").is_none()) {
+                self.timeline.end
+            } else {
+                hi.floor() as i64
+            };
         let start = values["start"].as_i64().unwrap_or(default_start);
         let end = values["end"].as_i64().unwrap_or(default_end);
         if end < start || (start as f64) < lo || (end as f64) > hi {
@@ -278,8 +313,10 @@ impl BeaverApp {
         self.timeline.reverse = reverse;
         self.timeline.exr = exr;
         self.timeline.repeat = repeat;
-        self.timeline.tracks[track].muted = muted;
-        self.timeline.tracks[track].solo = solo;
+        if has_track {
+            self.timeline.tracks[track].muted = muted;
+            self.timeline.tracks[track].solo = solo;
+        }
         match action {
             "seek" => {
                 self.timeline.playing = false;
@@ -298,11 +335,11 @@ impl BeaverApp {
                 let directory = output.unwrap();
                 fs::create_dir(&directory).map_err(|e| e.to_string())?;
                 let others = (0..self.timeline.tracks.len())
-                    .filter(|&i| i != track && self.track_follows_playhead(i))
+                    .filter(|&i| (procedural || i != track) && self.track_follows_playhead(i))
                     .map(|i| (i, self.track_pose(i).0))
                     .collect();
                 let sequence = render_job::Sequence {
-                    animation: track,
+                    animation: if procedural { None } else { Some(track) },
                     take,
                     others,
                     start,
@@ -370,6 +407,16 @@ impl BeaverApp {
     fn sync_tracks(&mut self) {
         let clips = &self.doc.animations;
         let timeline = &mut self.timeline;
+        if let Some(t) = &self.doc.turntable {
+            if timeline.range_for != Some((usize::MAX, 0)) {
+                timeline.start = t.start;
+                timeline.end = t.end;
+                timeline.frame = t.frame;
+                timeline.view.fit = true;
+            }
+            timeline.fps = t.fps;
+            timeline.range_for = Some((usize::MAX, 0));
+        }
         if clips.is_empty() {
             timeline.tracks.clear();
             timeline.keys.clear();
@@ -388,6 +435,9 @@ impl BeaverApp {
                 }
                 None => timeline.tracks.push(Track::new(id)),
             }
+        }
+        if self.doc.turntable.is_some() {
+            return;
         }
         let clip = &clips[timeline.selected];
         if timeline.fps <= 0. || selected_replaced {
@@ -434,7 +484,7 @@ impl BeaverApp {
 
     /// Convert a playhead frame into a track's own frame numbers.
     fn local_frame(&self, index: usize, frame: f64) -> f64 {
-        if index == self.timeline.selected {
+        if index == self.timeline.selected && self.doc.turntable.is_none() {
             frame
         } else {
             frame / self.timeline.fps * self.doc.animations[index].fps
@@ -473,6 +523,7 @@ impl BeaverApp {
             return;
         }
         self.timeline.frame = frame;
+        self.apply_turntable_frame(frame);
         for index in 0..self.timeline.tracks.len() {
             if self.track_follows_playhead(index) {
                 self.follow_playhead(index);
@@ -482,6 +533,9 @@ impl BeaverApp {
 
     /// The span covered by every track's current take, in playhead frames.
     fn timeline_extent(&self) -> (f64, f64) {
+        if let Some(t) = &self.doc.turntable {
+            return (t.start as f64, t.end as f64);
+        }
         let mut extent = (self.timeline.start as f64, self.timeline.end as f64);
         for index in 0..self.timeline.tracks.len() {
             let clip = &self.doc.animations[index];
@@ -687,7 +741,9 @@ impl BeaverApp {
     }
 
     pub(crate) fn poll_timeline(&mut self, ctx: &egui::Context) {
-        if self.doc.animations.is_empty() || self.import_in_progress() {
+        if (self.doc.animations.is_empty() && self.doc.turntable.is_none())
+            || self.import_in_progress()
+        {
             self.pause_animation();
             return;
         }
@@ -708,7 +764,10 @@ impl BeaverApp {
                 .clock
                 .replace(now)
                 .map_or(0., |last| now.duration_since(last).as_secs_f64());
-            let (lo, hi) = (timeline.start as f64, timeline.end as f64);
+            let (lo, mut hi) = (timeline.start as f64, timeline.end as f64);
+            if self.doc.turntable.is_some() && timeline.repeat == Repeat::Loop {
+                hi += 1.;
+            }
             let (frame, playing) = advance(
                 timeline.frame,
                 dt * timeline.fps * timeline.speed,
@@ -738,27 +797,6 @@ impl BeaverApp {
     }
 
     fn begin_animation_render(&mut self, ctx: &egui::Context) {
-        let index = self.timeline.selected;
-        let take = self.track_pose(index).0;
-        let clip = &self.doc.animations[index];
-        let (start, end) = clip.takes[take].range();
-        if self.timeline.step == 0
-            || self.timeline.end < self.timeline.start
-            || (self.timeline.start as f64) < start
-            || (self.timeline.end as f64) > end
-        {
-            self.status =
-                "Choose an ascending frame range within the take and a positive step.".into();
-            return;
-        }
-        if self.timeline.exr && self.kernel_for(render_controls::Target::Final) == "info" {
-            self.status = "Info channel animation sequences use PNG output.".into();
-            return;
-        }
-        let others = (0..self.timeline.tracks.len())
-            .filter(|&i| i != index && self.track_follows_playhead(i))
-            .map(|i| (i, self.track_pose(i).0))
-            .collect();
         let Some(parent) = rfd::FileDialog::new()
             .set_title("Choose animation output folder")
             .pick_folder()
@@ -775,34 +813,13 @@ impl BeaverApp {
                 return;
             }
         };
-        let sequence = render_job::Sequence {
-            animation: index,
-            take,
-            others,
-            start: self.timeline.start,
-            end: self.timeline.end,
-            step: self.timeline.step,
-            exr: self.timeline.exr,
-            directory: directory.clone(),
-        };
-        let samples = self
-            .number("pathTraceSamples", 64.)
-            .clamp(1., render_job::MAX_SAMPLES as f32) as u32;
-        let request = self.trace_request(self.output_size(), samples, true);
-        match render_job::RenderJob::start_sequence(request, ctx.clone(), sequence) {
-            Ok(job) => {
-                self.pause_animation();
-                self.timeline.rendering =
-                    Some((self.timeline.start, self.timeline.end, self.timeline.step));
-                self.show_render = true;
-                self.output_job = Some(job);
-                self.output_image = None;
-                self.output_alpha = None;
-                self.output_linear = None;
-                self.output_texture = None;
-                self.status = format!("Animation output: {}", directory.display());
-            }
-            Err(error) => self.status = error,
+        // MCP creates the new directory, so release the temporary empty one.
+        if let Err(error) = fs::remove_dir(&directory) {
+            self.status = error.to_string();
+            return;
+        }
+        if let Err(error) = self.mcp_animation("render_sequence", &json!({"path":directory}), ctx) {
+            self.status = error;
         }
     }
 }

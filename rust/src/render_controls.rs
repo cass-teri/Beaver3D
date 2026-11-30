@@ -979,6 +979,7 @@ impl BeaverApp {
             },
             usd: self.doc.usd.clone(),
             animations: self.doc.animations.clone(),
+            turntable: self.doc.turntable.clone(),
             usd_source: None,
             // Sequence renders pose rebuilt animated models frame by frame.
             rebuilt: self
@@ -1509,7 +1510,11 @@ impl BeaverApp {
     }
     pub(crate) fn draw_render_preview(&self, ui: &egui::Ui, pane: egui::Rect) {
         let painter = ui.painter().with_clip_rect(pane);
-        painter.rect_filled(pane, 0., Color32::from_rgb(15, 17, 20));
+        painter.rect_filled(pane, 0., theme::BACKGROUND);
+        painter.rect_filled(
+            egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), 28.)),
+            0., theme::SURFACE,
+        );
         let image_area = pane.shrink2(egui::vec2(8., 24.));
         if let Some(texture) = &self.output_texture {
             let size = texture.size_vec2();
@@ -1537,7 +1542,7 @@ impl BeaverApp {
                     },
                 ),
                 egui::FontId::proportional(12.),
-                Color32::GRAY,
+                theme::MUTED,
             );
         }
         painter.text(
@@ -1545,7 +1550,7 @@ impl BeaverApp {
             egui::Align2::CENTER_TOP,
             "RENDER",
             egui::FontId::proportional(11.),
-            Color32::GRAY,
+            theme::MUTED,
         );
     }
     pub(crate) fn reset_refinement(&mut self) {
@@ -1815,7 +1820,7 @@ impl BeaverApp {
             ui.label(
                 RichText::new(format!("{gpu_count} GPUs available"))
                     .size(10.)
-                    .color(Color32::GRAY),
+                    .color(theme::MUTED),
             );
         } else if backend != "cpu" {
             ui.label(
@@ -1824,7 +1829,7 @@ impl BeaverApp {
                         .map_or("GPU compute unavailable", |gpu| &gpu.name),
                 )
                 .size(10.)
-                .color(Color32::GRAY),
+                .color(theme::MUTED),
             );
         }
         let mut preview = self.preferences.idle_refinement();

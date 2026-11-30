@@ -68,6 +68,7 @@ fn run_inner(target: usize, raster_only: bool) -> Result<(), String> {
         environment: None,
         usd: None,
         animations: Vec::new(),
+        turntable: None,
         usd_source: None,
         rebuilt: Vec::new(),
     };

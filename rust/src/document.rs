@@ -73,6 +73,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) animations: Vec<crate::fbx::animation::Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turntable: Option<crate::timeline::turntable::Turntable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub framing_bounds: Option<(V3, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub appended_models: Vec<String>,
@@ -198,6 +200,9 @@ impl Document {
         {
             return Err("Invalid FBX animation data".into());
         }
+        if let Some(turntable) = &self.turntable {
+            turntable.validate(self)?;
+        }
         if self.environment.as_ref().is_some_and(|e| !e.valid_name()) {
             return Err("Invalid environment asset filename".into());
         }
@@ -291,6 +296,7 @@ impl Document {
             environment: None,
             usd: None,
             animations: Vec::new(),
+            turntable: None,
             usd_source: None,
             framing_bounds: None,
             appended_models: Vec::new(),

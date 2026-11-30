@@ -758,6 +758,7 @@ pub(crate) fn document(
         environment: None,
         usd: None,
         animations: Vec::new(),
+        turntable: None,
         usd_source: None,
         rebuilt: Vec::new(),
     };

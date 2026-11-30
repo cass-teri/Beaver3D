@@ -10,6 +10,13 @@ pub(crate) const PLUGIN: Color32 = Color32::from_rgb(150, 140, 112);
 pub(crate) const REMOVE: Color32 = Color32::from_rgb(167, 120, 129);
 pub(crate) const CANCEL: Color32 = Color32::from_rgb(170, 108, 102);
 
+pub(crate) fn menu_style(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = egui::vec2(8., 4.);
+    style.spacing.interact_size.y = 24.;
+    style.spacing.item_spacing.y = 2.;
+}
+
 pub(crate) fn tint(ui: &mut Ui, color: Color32) {
     ui.spacing_mut().button_padding = egui::vec2(8., 5.);
     let visuals = &mut ui.visuals_mut();
@@ -26,6 +33,11 @@ pub(crate) fn tint(ui: &mut Ui, color: Color32) {
     }
     visuals.selection.bg_fill = base.lerp_to_gamma(color, 0.72);
     visuals.selection.stroke.color = Color32::WHITE;
+    if egui::containers::menu::is_in_menu(ui) {
+        // Keep ordinary menu rows flat. Category colors remain available on
+        // hover/selection without repainting every command as a panel button.
+        menu_style(ui.style_mut());
+    }
 }
 
 pub(crate) fn row(ui: &mut Ui, widget: impl Widget) -> Response {
@@ -33,15 +45,23 @@ pub(crate) fn row(ui: &mut Ui, widget: impl Widget) -> Response {
 }
 
 pub(crate) fn button(ui: &mut Ui, label: impl Into<egui::WidgetText>) -> Response {
-    row(ui, Button::new(label.into()).truncate())
+    let in_menu = egui::containers::menu::is_in_menu(ui);
+    row(
+        ui,
+        Button::new(label.into())
+            .truncate()
+            .frame_when_inactive(!in_menu),
+    )
 }
 
 pub(crate) fn action(ui: &mut Ui, enabled: bool, tone: Color32, button: Button<'_>) -> Response {
     ui.scope(|ui| {
         tint(ui, tone);
+        let in_menu = egui::containers::menu::is_in_menu(ui);
         ui.add_enabled(
             enabled,
             button
+                .frame_when_inactive(!in_menu)
                 .min_size(egui::vec2(
                     ui.available_width(),
                     ui.spacing().interact_size.y,
@@ -53,19 +73,23 @@ pub(crate) fn action(ui: &mut Ui, enabled: bool, tone: Color32, button: Button<'
 }
 
 pub(crate) fn menu<R>(ui: &mut Ui, label: &str, contents: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let in_menu = egui::containers::menu::is_in_menu(ui);
     let button = Button::new(label)
+        .frame_when_inactive(!in_menu)
         .min_size(egui::vec2(
             ui.available_width(),
             ui.spacing().interact_size.y,
         ))
         .truncate();
-    let (_, popup) = if egui::containers::menu::is_in_menu(ui) {
+    let (_, popup) = if in_menu {
         egui::containers::menu::SubMenuButton::from_button(
             button.right_text(egui::containers::menu::SubMenuButton::RIGHT_ARROW),
         )
         .ui(ui, contents)
     } else {
-        egui::containers::menu::MenuButton::from_button(button.right_text("▾")).ui(ui, contents)
+        egui::containers::menu::MenuButton::from_button(button.right_text("▾"))
+            .config(egui::containers::menu::MenuConfig::new().style(menu_style))
+            .ui(ui, contents)
     };
     popup.map(|response| response.inner)
 }

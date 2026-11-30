@@ -661,6 +661,7 @@ pub(crate) fn load_snapshot(
         },
         usd: Some(header["usd"].clone()),
         animations: Vec::new(),
+        turntable: None,
         usd_source: if header_name == "Geometry.json" {
             None
         } else {

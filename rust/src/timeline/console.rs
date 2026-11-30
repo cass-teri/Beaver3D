@@ -16,22 +16,22 @@ const TRACK_H: f32 = 42.;
 const CHANNEL_H: f32 = 20.;
 const MAX_CHANNELS: usize = 48;
 
-const CONSOLE: Color32 = Color32::from_rgb(22, 24, 28);
-const STRIP_TOP: Color32 = Color32::from_rgb(38, 41, 47);
-const STRIP_BOTTOM: Color32 = Color32::from_rgb(29, 31, 36);
-const RULER_TOP: Color32 = Color32::from_rgb(33, 36, 41);
-const RULER_BOTTOM: Color32 = Color32::from_rgb(26, 28, 33);
-const HEADER: Color32 = Color32::from_rgb(27, 29, 34);
-const HEADER_SELECTED: Color32 = Color32::from_rgb(37, 40, 47);
-const LANE: [Color32; 2] = [Color32::from_rgb(25, 27, 32), Color32::from_rgb(23, 25, 29)];
-const CHANNEL_HEADER: Color32 = Color32::from_rgb(24, 26, 30);
-const CHANNEL_LANE: Color32 = Color32::from_rgb(20, 22, 26);
-const BEZEL: Color32 = Color32::from_rgb(17, 19, 23);
-const LCD: Color32 = Color32::from_rgb(11, 13, 16);
-const BORDER: Color32 = Color32::from_rgb(12, 13, 16);
-const TEXT: Color32 = Color32::from_rgb(210, 214, 222);
-const DIM: Color32 = Color32::from_rgb(124, 131, 143);
-const FAINT: Color32 = Color32::from_rgb(78, 84, 95);
+const CONSOLE: Color32 = crate::theme::BACKGROUND;
+const STRIP_TOP: Color32 = crate::theme::SURFACE;
+const STRIP_BOTTOM: Color32 = crate::theme::SURFACE;
+const RULER_TOP: Color32 = crate::theme::SURFACE;
+const RULER_BOTTOM: Color32 = crate::theme::BACKGROUND;
+const HEADER: Color32 = crate::theme::SURFACE;
+const HEADER_SELECTED: Color32 = crate::theme::SELECTED;
+const LANE: [Color32; 2] = [crate::theme::BACKGROUND, crate::theme::SURFACE];
+const CHANNEL_HEADER: Color32 = crate::theme::SURFACE;
+const CHANNEL_LANE: Color32 = crate::theme::BACKGROUND;
+const BEZEL: Color32 = crate::theme::WELL;
+const LCD: Color32 = crate::theme::WELL;
+const BORDER: Color32 = crate::theme::BORDER;
+const TEXT: Color32 = crate::theme::TEXT;
+const DIM: Color32 = crate::theme::MUTED;
+const FAINT: Color32 = crate::theme::FAINT;
 const INK: Color32 = Color32::from_rgb(17, 18, 21);
 const RANGE: Color32 = Color32::from_rgb(96, 172, 170);
 const MUTE: Color32 = Color32::from_rgb(214, 120, 104);
@@ -94,6 +94,7 @@ impl View {
 
 /// A snapshot of one track, taken before drawing so painting never needs the app.
 struct Lane {
+    procedural: bool,
     name: String,
     color: Color32,
     take: usize,
@@ -142,6 +143,7 @@ enum Action {
     SetOut(i64),
     Pan(f32),
     Render,
+    Turntable,
 }
 
 /// Facts about the app the console shows but does not own.
@@ -154,20 +156,21 @@ struct Status {
 
 impl BeaverApp {
     fn console_lanes(&mut self) -> Vec<Lane> {
-        (0..self.timeline.tracks.len())
+        let mut lanes: Vec<_> = (0..self.timeline.tracks.len())
             .map(|i| {
                 let (take, _) = self.track_pose(i);
                 let keys = self.track_keys(i, take);
                 let follows = self.track_follows_playhead(i);
                 let clip = &self.doc.animations[i];
                 let track = &self.timeline.tracks[i];
-                let scale = if i == self.timeline.selected {
+                let scale = if i == self.timeline.selected && self.doc.turntable.is_none() {
                     1.
                 } else {
                     self.timeline.fps / clip.fps
                 };
                 let (start, end) = clip.takes[take].range();
                 Lane {
+                    procedural: false,
                     name: clip.name.clone(),
                     color: TRACK_COLORS[i % TRACK_COLORS.len()],
                     take,
@@ -182,16 +185,49 @@ impl BeaverApp {
                     selected: i == self.timeline.selected,
                 }
             })
-            .collect()
+            .collect();
+        if let Some(t) = &self.doc.turntable {
+            lanes.push(Lane {
+                procedural: true,
+                name: "Turntable".into(),
+                color: RANGE,
+                take: 0,
+                takes: vec![
+                    if t.mode == turntable::Mode::Model {
+                        "Rotate model"
+                    } else {
+                        "Orbit camera"
+                    }
+                    .into(),
+                ],
+                span: (t.start as f64, t.end as f64),
+                keys: None,
+                muted: false,
+                solo: false,
+                follows: true,
+                expanded: false,
+                busy: false,
+                selected: self.doc.animations.is_empty(),
+            });
+        }
+        lanes
     }
 
     pub(crate) fn timeline_bar(&mut self, ctx: &egui::Context) {
-        if self.doc.animations.is_empty() {
+        self.turntable_window(ctx);
+        if self.doc.animations.is_empty() && self.doc.turntable.is_none() {
             return;
         }
         self.sync_tracks();
         let lanes = self.console_lanes();
-        let selected = &self.doc.animations[self.timeline.selected];
+        let take_range = self.doc.turntable.as_ref().map_or_else(
+            || {
+                self.doc.animations[self.timeline.selected].takes
+                    [self.track_pose(self.timeline.selected).0]
+                    .range()
+            },
+            |t| (t.start as f64, t.end as f64),
+        );
         let status = Status {
             enabled: self.output_job.is_none() && !self.import_in_progress(),
             busy: self.timeline_busy(),
@@ -200,7 +236,7 @@ impl BeaverApp {
                 .as_ref()
                 .filter(|_| self.timeline.rendering.is_some())
                 .map(|job| f64::from(job.samples()) / f64::from(job.target.max(1))),
-            take_range: selected.takes[self.track_pose(self.timeline.selected).0].range(),
+            take_range,
         };
         let rows: f32 = lanes.iter().map(Lane::height).sum();
         let mut actions = Vec::new();
@@ -274,6 +310,7 @@ impl BeaverApp {
             }
             Action::Pan(pixels) => self.timeline.view.pan(pixels),
             Action::Render => self.begin_animation_render(ctx),
+            Action::Turntable => self.timeline.turntable_open = true,
         }
     }
 
@@ -991,6 +1028,44 @@ fn track_row(
     );
     painter.hline(row.x_range(), row.bottom() - 0.5, line(1., BORDER));
     painter.vline(header.right() - 0.5, row.y_range(), line(1., BORDER));
+    if lane.procedural {
+        painter.text(
+            pos2(header.left() + 16., row.center().y - 8.),
+            Align2::LEFT_CENTER,
+            "Turntable",
+            FontId::proportional(13.),
+            RANGE,
+        );
+        painter.text(
+            pos2(header.left() + 16., row.center().y + 9.),
+            Align2::LEFT_CENTER,
+            &lane.takes[0],
+            FontId::proportional(11.),
+            DIM,
+        );
+        if ui
+            .interact(header, id.with("setup"), Sense::click())
+            .on_hover_text("Edit turntable")
+            .clicked()
+        {
+            actions.push(Action::Turntable);
+        }
+        let clip = clip_rect(
+            &t.view,
+            column,
+            lane.span,
+            row.top() + 6. ..=row.bottom() - 6.,
+        );
+        paint_clip(&painter.with_clip_rect(canvas), clip, lane, None, t, column);
+        let response = ui.interact(canvas, id.with("scrub"), Sense::click_and_drag());
+        if enabled
+            && response.is_pointer_button_down_on()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            actions.push(Action::Scrub(t.view.frame(column, p.x).round()));
+        }
+        return;
+    }
     if lane.selected {
         painter.rect_filled(
             Rect::from_min_size(header.min, vec2(3., TRACK_H)),

@@ -450,104 +450,109 @@ impl BeaverApp {
         if items.is_empty() {
             return false;
         }
-        ui.push_id(("settings-results", panel), |ui| {
-            controls::tint(ui, panel.tone());
-            ui.label(RichText::new(panel.title()).strong().color(panel.tone()));
-            for item in items {
-                ui.add_enabled_ui(!self.import_in_progress(), |ui| match item {
-                    Item::Setting(entry) => {
-                        ui.push_id(entry.key, |ui| self.search_setting(ui, entry));
-                    }
-                    Item::Material(key, title, default) => {
-                        ui.push_id(key, |ui| {
-                            ui.label(RichText::new(title).strong());
-                            let material = &mut self.doc.materials[self.selected];
-                            let mut value = json!(input(material, key, default));
-                            let kind = material_kind(key);
-                            if !matches!(kind, Kind::Color | Kind::NumberArray(..)) {
-                                value = value[0].clone();
-                            }
-                            if edit_value(ui, key, kind, &mut value) {
-                                let values = if value.is_array() {
-                                    std::array::from_fn(|i| {
-                                        value[i].as_f64().unwrap_or(default[i] as f64) as f32
-                                    })
-                                } else {
-                                    [value.as_f64().unwrap_or_default() as f32; 3]
-                                };
-                                set_input(material, key, values);
-                                self.dirty = true;
-                                self.unsaved = true;
-                            }
-                            self.texture_controls(ui, key, title);
-                        });
-                    }
-                    Item::MaterialProperty(key, title, kind, default) => {
-                        ui.push_id(key, |ui| {
-                            ui.label(title).on_hover_text(key);
-                            let material = &self.doc.materials[self.selected];
-                            let mut value = match key {
-                                "geometry_thin_walled" => {
-                                    json!(input(material, key, [0.; 3])[0] > 0.5)
-                                }
-                                "beaverGlassFrosting" => json!(self.doc.glass_frosting(material)),
-                                "beaverDielectricPriority" => {
-                                    json!(pathtrace::dielectric_priority(material))
-                                }
-                                "beaverPhotonCaustics" => {
-                                    json!(pathtrace::caustics::participates(material))
-                                }
-                                "beaverLightGroup" => json!(pathtrace::light_group(material)),
-                                "beaverLightMask" => json!(pathtrace::light_mask(material)),
-                                _ => material.get(key).cloned().unwrap_or(json!(default)),
-                            };
-                            if edit_value(ui, key, kind, &mut value) {
+        theme::card().show(ui, |ui| {
+            ui.push_id(("settings-results", panel), |ui| {
+                controls::tint(ui, panel.tone());
+                ui.label(RichText::new(panel.title()).strong().color(panel.tone()));
+                for item in items {
+                    ui.add_enabled_ui(!self.import_in_progress(), |ui| match item {
+                        Item::Setting(entry) => {
+                            ui.push_id(entry.key, |ui| self.search_setting(ui, entry));
+                        }
+                        Item::Material(key, title, default) => {
+                            ui.push_id(key, |ui| {
+                                ui.label(RichText::new(title).strong());
                                 let material = &mut self.doc.materials[self.selected];
-                                if key == "geometry_thin_walled" {
-                                    set_input(
-                                        material,
-                                        key,
-                                        [if value == true { 1. } else { 0. }; 3],
-                                    );
-                                } else {
-                                    material[key] = value;
+                                let mut value = json!(input(material, key, default));
+                                let kind = material_kind(key);
+                                if !matches!(kind, Kind::Color | Kind::NumberArray(..)) {
+                                    value = value[0].clone();
                                 }
-                                self.dirty = true;
-                                self.unsaved = true;
-                            }
-                        });
-                    }
-                    Item::Section(section) => match section {
-                        Section::Project => self.project_menu(ui),
-                        Section::Asset => self.asset_panel(ui),
-                        Section::Models => self.models_panel(ui),
-                        Section::Lights => self.scene_lights_panel(ui),
-                        Section::Environment => self.environment_image_controls(ui),
-                        Section::Display => self.display_transform_controls(ui),
-                        Section::Lut => self.display_lut_controls(ui),
-                        Section::Presets => self.studio_preset_menu(ui),
-                        Section::Sequence => self.sequence_export_panel(ui),
-                        Section::Camera => self.scene_cameras_menu(ui),
-                        Section::Shutter => {
-                            if ui.button("Capture shutter start").clicked() {
-                                self.shutter_geometry = Some(std::sync::Arc::new(
-                                    pathtrace::motion::Geometry::capture(&self.doc),
-                                ));
-                                self.settings["rustShutterStartCamera"] = json!(self.camera);
-                                self.dirty = true;
-                                self.unsaved = true;
-                            }
+                                if edit_value(ui, key, kind, &mut value) {
+                                    let values = if value.is_array() {
+                                        std::array::from_fn(|i| {
+                                            value[i].as_f64().unwrap_or(default[i] as f64) as f32
+                                        })
+                                    } else {
+                                        [value.as_f64().unwrap_or_default() as f32; 3]
+                                    };
+                                    set_input(material, key, values);
+                                    self.dirty = true;
+                                    self.unsaved = true;
+                                }
+                                self.texture_controls(ui, key, title);
+                            });
                         }
-                        Section::RendererPresets => {
-                            self.target_renderer_controls(ui, render_controls::Target::Preview);
-                            self.target_renderer_controls(ui, render_controls::Target::Final);
+                        Item::MaterialProperty(key, title, kind, default) => {
+                            ui.push_id(key, |ui| {
+                                ui.label(title).on_hover_text(key);
+                                let material = &self.doc.materials[self.selected];
+                                let mut value = match key {
+                                    "geometry_thin_walled" => {
+                                        json!(input(material, key, [0.; 3])[0] > 0.5)
+                                    }
+                                    "beaverGlassFrosting" => {
+                                        json!(self.doc.glass_frosting(material))
+                                    }
+                                    "beaverDielectricPriority" => {
+                                        json!(pathtrace::dielectric_priority(material))
+                                    }
+                                    "beaverPhotonCaustics" => {
+                                        json!(pathtrace::caustics::participates(material))
+                                    }
+                                    "beaverLightGroup" => json!(pathtrace::light_group(material)),
+                                    "beaverLightMask" => json!(pathtrace::light_mask(material)),
+                                    _ => material.get(key).cloned().unwrap_or(json!(default)),
+                                };
+                                if edit_value(ui, key, kind, &mut value) {
+                                    let material = &mut self.doc.materials[self.selected];
+                                    if key == "geometry_thin_walled" {
+                                        set_input(
+                                            material,
+                                            key,
+                                            [if value == true { 1. } else { 0. }; 3],
+                                        );
+                                    } else {
+                                        material[key] = value;
+                                    }
+                                    self.dirty = true;
+                                    self.unsaved = true;
+                                }
+                            });
                         }
-                        Section::Plugin(id) => self.plugin_panel(ui, id),
-                    },
-                });
-                ui.separator();
-            }
+                        Item::Section(section) => match section {
+                            Section::Project => self.project_menu(ui),
+                            Section::Asset => self.asset_panel(ui),
+                            Section::Models => self.models_panel(ui),
+                            Section::Lights => self.scene_lights_panel(ui),
+                            Section::Environment => self.environment_image_controls(ui),
+                            Section::Display => self.display_transform_controls(ui),
+                            Section::Lut => self.display_lut_controls(ui),
+                            Section::Presets => self.studio_preset_menu(ui),
+                            Section::Sequence => self.sequence_export_panel(ui),
+                            Section::Camera => self.scene_cameras_menu(ui),
+                            Section::Shutter => {
+                                if ui.button("Capture shutter start").clicked() {
+                                    self.shutter_geometry = Some(std::sync::Arc::new(
+                                        pathtrace::motion::Geometry::capture(&self.doc),
+                                    ));
+                                    self.settings["rustShutterStartCamera"] = json!(self.camera);
+                                    self.dirty = true;
+                                    self.unsaved = true;
+                                }
+                            }
+                            Section::RendererPresets => {
+                                self.target_renderer_controls(ui, render_controls::Target::Preview);
+                                self.target_renderer_controls(ui, render_controls::Target::Final);
+                            }
+                            Section::Plugin(id) => self.plugin_panel(ui, id),
+                        },
+                    });
+                    ui.separator();
+                }
+            });
         });
+        ui.add_space(4.);
         true
     }
 

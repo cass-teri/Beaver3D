@@ -661,6 +661,7 @@ fn convert(
                 materials,
                 triangles,
                 animations: Vec::new(),
+                turntable: None,
                 environment: None,
                 usd: None,
                 usd_source: None,
