@@ -53,13 +53,17 @@ No GitHub settings are changed by these repository files.
 
 Distribute `LICENSE`, `THIRD_PARTY_NOTICES.md`, `rust/licenses/`, and the vendored OpenPBR/GLM license texts with every binary package. Also collect the license texts, copyright notices, and any required notices from every Rust dependency resolved in the release lockfile, including transitive and target-specific dependencies. Use the matching Cargo registry sources and preserve multiple applicable license files. This repository's hand-written notices are not a replacement for that binary dependency inventory.
 
-Sequence Export bundles a separate GPL-enabled FFmpeg executable. The build
-scripts provision it automatically and retain licenses, binary configuration,
-provenance, and the FFmpeg source archive. Before public redistribution, also
-collect and provide the complete corresponding source for the exact linked
-libraries and build scripts; the FFmpeg archive alone is insufficient. Preserve
-`runtime/ffmpeg/` (macOS: `Contents/Resources/FFmpeg/`) in extracted packages and
-verify GIF and H.264 exports without a system FFmpeg installation.
+Sequence Export bundles a separate FFmpeg executable under the GPL version 2
+or later. `rust/tools/build_ffmpeg_runtime.sh` builds it with x264 from pinned
+sources, and each runtime archive carries its complete corresponding source:
+the FFmpeg and x264 source archives and the build script. To update FFmpeg or
+x264, change the pins and `REVISION` in that script, push the matching
+`ffmpeg-runtime-*` tag so `.github/workflows/ffmpeg-runtime.yml` builds, tests
+and publishes the archives as a prerelease, then pin the release and its
+checksums in `rust/tools/setup_ffmpeg_runtime.py` and the release in
+`rust/build.rs`. Preserve `runtime/ffmpeg/` (macOS: `Contents/Resources/FFmpeg/`)
+in extracted packages and verify GIF and H.264 exports without a system FFmpeg
+installation.
 
 For each target:
 

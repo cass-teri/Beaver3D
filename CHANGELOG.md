@@ -105,6 +105,7 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 ### Building from source
 
 - A plain `cargo build` now works on a fresh checkout on every platform. The first build runs the setup scripts that download the pinned, checksum-verified FFmpeg runtime, and on Windows the DXC runtime, instead of stopping with "Pinned FFmpeg runtime missing or wrong architecture" (seen on Linux, which has no packaging script to run them). A runtime copied from another platform is replaced. Errors now say when Python 3 or network access is missing, or when a cross-compiled target's FFmpeg must be copied in.
+- Sequence Export's FFmpeg is now built by the project: FFmpeg 7.1.5 with x264 and only the components Beaver3D uses, from pinned sources, with its complete corresponding source in every runtime and package. It replaces third-party builds that linked dozens of libraries whose exact sources could not be provided. Linux moves from FFmpeg 7.0.2 to 7.1.5.
 
 ### Known limitations
 

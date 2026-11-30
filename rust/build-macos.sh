@@ -59,6 +59,9 @@ cat > "$app/Contents/Info.plist.next" <<'PLIST'
 PLIST
 mv -f "$app/Contents/Info.plist.next" "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources/OpenUSD"
+# Replace the folder so no file from an older runtime remains; a running
+# encoder keeps its unlinked executable.
+rm -rf "$app/Contents/Resources/FFmpeg"
 mkdir -p "$app/Contents/Resources/FFmpeg"
 cp -p .runtime/ffmpeg/* "$app/Contents/Resources/FFmpeg/"
 cp licenses/Adobe-OpenPBR.txt licenses/Tabler-Icons.txt "$app/Contents/Resources/"

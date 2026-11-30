@@ -124,7 +124,8 @@ Uninstall from Windows Settings > Apps; user projects are not removed.
 
 Issues: https://github.com/cass-teri/Beaver3D/issues
 Licensing: LICENSE, THIRD_PARTY_NOTICES.md, licenses/, dxc-licenses/,
-runtime/python/LICENSE.txt, Python package *.dist-info directories, and runtime/ffmpeg/.
+runtime/python/LICENSE.txt, Python package *.dist-info directories, and
+runtime/ffmpeg/, which also holds FFmpeg's complete corresponding source.
 The Rust inventory includes {count} resolved dependencies, including build
 and test dependencies, to retain their complete distributed notices.
 '''

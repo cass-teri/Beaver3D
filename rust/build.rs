@@ -47,7 +47,7 @@ fn stage_ffmpeg() -> io::Result<()> {
         _ => return Err(io::Error::other("Unsupported FFmpeg target OS")),
     };
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo target arch");
-    let expected = format!("imageio-ffmpeg-0.6.0/{os}/{arch}");
+    let expected = format!("ffmpeg-runtime-7.1.5-1/{os}/{arch}");
     let version = root.join("VERSION");
     // The setup script fetches the FFmpeg for the machine it runs on, which is
     // this build script's platform, so it cannot supply a cross-compiled copy.
@@ -72,6 +72,13 @@ fn stage_ffmpeg() -> io::Result<()> {
             let target = destination.join(entry.file_name());
             copy_if_changed(&entry.path(), &target)?;
             fs::set_permissions(target, entry.metadata()?.permissions())?;
+        }
+    }
+    // Packages copy this folder, so drop files an older runtime staged here.
+    for entry in fs::read_dir(&destination)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && !root.join(entry.file_name()).is_file() {
+            fs::remove_file(entry.path())?;
         }
     }
     Ok(())

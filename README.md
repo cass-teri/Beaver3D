@@ -67,7 +67,8 @@ cargo run --release --locked --manifest-path rust/Cargo.toml
 
 FFmpeg is bundled for image-sequence export to animated GIF or H.264 MP4. The
 first build runs `rust/tools/setup_ffmpeg_runtime.py` with Python 3 to download
-a pinned, checksum-verified encoder and its notices; later builds reuse it.
+the project's checksum-pinned FFmpeg build with its notices and complete
+corresponding source; later builds reuse it.
 Packaged applications include it and do not require a separate FFmpeg
 installation.
 

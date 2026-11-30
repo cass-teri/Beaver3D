@@ -706,8 +706,11 @@ after successful encoding, and existing files are protected.
 
 FFmpeg is included beside development builds and in Windows/macOS packages;
 users do not need to install an encoder. The first Cargo build runs
-`rust/tools/setup_ffmpeg_runtime.py`, which verifies pinned platform downloads
-and retains provenance, licenses and FFmpeg source under `.runtime/ffmpeg/`.
+`rust/tools/setup_ffmpeg_runtime.py`, which downloads the project's
+checksum-pinned FFmpeg build for the platform and keeps its licenses,
+provenance and complete corresponding source under `.runtime/ffmpeg/`.
+`rust/tools/build_ffmpeg_runtime.sh` builds those archives from pinned FFmpeg
+and x264 sources; the FFmpeg runtime workflow builds, tests and publishes them.
 Cross-compiling needs the target platform's runtime copied into
 `rust/.runtime/ffmpeg/`, since the script provisions the FFmpeg for the machine
 it runs on.
