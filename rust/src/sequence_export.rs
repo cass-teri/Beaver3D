@@ -70,16 +70,13 @@ impl Source {
             _ => return Err("This sequence format is not supported".into()),
         };
         let extension = if exr { "exr" } else { "png" };
-        let mut frames = Vec::with_capacity(manifest.planned_frames as usize);
-        for index in 0..manifest.planned_frames {
-            let frame = manifest.first_frame + i64::from(index) * i64::from(manifest.step);
-            let path = directory.join(format!("frame_{frame:06}.{extension}"));
-            if !path.is_file() {
-                return Err(format!(
-                    "Missing frame {frame}. Finish rendering this sequence before exporting."
-                ));
-            }
-            frames.push(path);
+        let frames: Vec<_> = (0..manifest.planned_frames)
+            .map(|index| manifest.first_frame + i64::from(index) * i64::from(manifest.step))
+            .map(|frame| directory.join(format!("frame_{frame:06}.{extension}")))
+            .filter(|path| path.is_file())
+            .collect();
+        if frames.is_empty() {
+            return Err("This sequence folder has no rendered frames yet.".into());
         }
         Ok(Self {
             directory,
@@ -776,18 +773,21 @@ mod tests {
     }
 
     #[test]
-    fn reads_stepped_negative_frames_and_rejects_incomplete_or_invalid_sequences() {
+    fn reads_stepped_negative_and_partial_frames_and_rejects_invalid_sequences() {
         let temporary = tempfile::tempdir().unwrap();
         let source = fixture(temporary.path(), false);
         assert_eq!(source.frames.len(), 3);
         assert_eq!(source.fps, 12.5);
         fs::remove_file(&source.frames[1]).unwrap();
-        assert!(
-            Source::load(temporary.path())
-                .err()
-                .unwrap()
-                .contains("Missing frame -1")
+        let partial = Source::load(temporary.path()).unwrap();
+        assert_eq!(
+            partial.frames,
+            [source.frames[0].clone(), source.frames[2].clone()]
         );
+        for frame in &partial.frames {
+            fs::remove_file(frame).unwrap();
+        }
+        assert!(Source::load(temporary.path()).is_err());
         fixture(temporary.path(), false);
         let path = temporary.path().join("sequence.json");
         let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

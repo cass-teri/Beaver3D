@@ -696,7 +696,7 @@ Materials use Phong and Lambert values (diffuse, shininess, opacity and emission
 follows the source aspect ratio; MP4 pads odd dimensions to even pixel counts.
 The default FPS comes from the sequence metadata, including its render step.
 **Choose sequence folder…** loads an older Beaver3D render folder with its
-`sequence.json`; incomplete sequences identify the missing frame. GIF supports
+`sequence.json`; a partially rendered sequence exports the frames it has. GIF supports
 looping or one playback, with delays rounded to 10 ms (100 FPS maximum).
 PNG retains its rendered display colors. Linear EXR uses the current scene's
 display settings; load the original scene and display preset to reproduce its
