@@ -6,7 +6,8 @@ RUNTIME = ROOT / '.runtime'
 BOOTSTRAP = RUNTIME / 'bootstrap'
 PYTHON_VERSION = '3.12.16'
 RUNTIME.mkdir(exist_ok=True)
-uv = BOOTSTRAP / ('Scripts/uv.exe' if os.name == 'nt' else 'bin/uv')
+# pip --target installs scripts with its home scheme, which uses bin/ on Windows too.
+uv = BOOTSTRAP / ('bin/uv.exe' if os.name == 'nt' else 'bin/uv')
 if not uv.exists():
     subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--target', str(BOOTSTRAP), 'uv==0.13.8'], check=True)
 base = [str(uv), '--cache-dir', str(RUNTIME / 'cache')]
@@ -19,5 +20,5 @@ python = prefix / ('python.exe' if os.name == 'nt' else 'bin/python3.12')
 site = prefix / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.12/site-packages')
 subprocess.run(base + ['pip', 'install', '--python', str(python), '--target', str(site), '-r', str(ROOT / 'tools/requirements-usd.txt')], check=True)
 subprocess.run([str(python), '-I', '-B', '-c', 'from pxr import Usd; import PyOpenColorIO as ocio; print("OpenUSD", Usd.GetVersion(), "OpenColorIO", ocio.GetVersion())'], check=True)
-(RUNTIME / 'runtime.json').write_text(json.dumps({'prefix': str(prefix.relative_to(RUNTIME)), 'python': str(python.relative_to(RUNTIME)), 'usdVersion': '26.11', 'requirementsHash': hashlib.sha256((ROOT / 'tools/requirements-usd.txt').read_bytes()).hexdigest()}, indent=2))
+(RUNTIME / 'runtime.json').write_text(json.dumps({'prefix': prefix.relative_to(RUNTIME).as_posix(), 'python': python.relative_to(RUNTIME).as_posix(), 'usdVersion': '26.11', 'requirementsHash': hashlib.sha256((ROOT / 'tools/requirements-usd.txt').read_bytes()).hexdigest()}, indent=2))
 print('OpenUSD runtime ready:', prefix)
