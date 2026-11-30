@@ -82,7 +82,11 @@ jobs:
           path: dist/ffmpeg-runtime
       - name: Test
         shell: bash
-        run: python rust/tools/test_ffmpeg_runtime.py dist/ffmpeg-runtime/*.tar.xz
+        run: python rust/tools/test_ffmpeg_runtime.py dist/ffmpeg-runtime/*.tar.xz 2>&1 | tee test.log
+      - name: Summarize the failure
+        if: failure()
+        shell: bash
+        run: tail -n 60 test.log | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A"; printf "::error title=Log tail::" } { print }'; echo
   publish:
     needs: [build, test-windows]
     if: startsWith(github.ref, 'refs/tags/ffmpeg-runtime-')

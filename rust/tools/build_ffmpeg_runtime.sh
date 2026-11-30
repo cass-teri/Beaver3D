@@ -106,7 +106,8 @@ make -j"$jobs"
 make install-lib-static
 
 # Sequence Export pipes RGB frames in and writes H.264 MP4 or GIF; the
-# demuxers and decoders let its tests read the results back.
+# demuxers, parsers and decoders let its tests read the results back. The GIF
+# demuxer needs the GIF parser to split frames, which configure does not select.
 cd "$work/ffmpeg-$FFMPEG_VERSION"
 # shellcheck disable=SC2086
 PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig ./configure \
@@ -121,7 +122,7 @@ PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig ./configure \
     --enable-protocol=file,pipe \
     --enable-demuxer=rawvideo,mov,gif \
     --enable-decoder=rawvideo,h264,gif \
-    --enable-parser=h264 \
+    --enable-parser=h264,gif \
     --enable-encoder=libx264,gif,rawvideo \
     --enable-muxer=mp4,gif,rawvideo,framecrc \
     --enable-filter=crop,format,fps,hflip,null,pad,palettegen,paletteuse,scale,setpts,setsar,split,transpose,trim,vflip ||
