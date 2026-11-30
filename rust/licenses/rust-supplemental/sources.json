@@ -288,6 +288,12 @@
     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
   },
   {
+    "crate": "ufbx-0.11.5",
+    "path": "LICENSE",
+    "url": "https://raw.githubusercontent.com/ufbx/ufbx-rust/856c76840977cd504f053bf17ab4948b675b981a/LICENSE",
+    "sha256": "0dd48ebadf52273c736256325c8f078c03c8bb4facee22a4122de0ad3f615391"
+  },
+  {
     "crate": "zune-inflate-0.2.54",
     "path": "LICENSE-ZLIB",
     "url": "https://raw.githubusercontent.com/etemesi254/zune-image/69502ce83fdfecdd0beefd677e2abb3781b29d98/LICENSE-ZLIB",
