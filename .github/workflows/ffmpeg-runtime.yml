@@ -1,0 +1,100 @@
+name: FFmpeg runtime
+# Builds the FFmpeg archives setup_ffmpeg_runtime.py downloads. Branch pushes
+# build and test them; pushing an ffmpeg-runtime-* tag also publishes them as a
+# prerelease, which setup_ffmpeg_runtime.py then pins by checksum.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['ffmpeg-runtime-*']
+    paths: ['rust/tools/build_ffmpeg_runtime.sh', 'rust/tools/test_ffmpeg_runtime.py', '.github/workflows/ffmpeg-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: windows-x86_64, runner: ubuntu-24.04 }
+          - { target: macos-arm64, runner: macos-15 }
+          - { target: macos-x86_64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build in Alpine Linux
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/src" -w /src -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_SHA alpine:3.22 sh -c \
+            'apk add --no-cache bash build-base curl git linux-headers nasm pkgconf tar xz && sh rust/tools/build_ffmpeg_runtime.sh ${{ matrix.target }} dist/ffmpeg-runtime' 2>&1 | tee build.log
+      - name: Cross-compile with MinGW-w64
+        if: matrix.target == 'windows-x86_64'
+        run: |
+          set -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-win32 nasm pkgconf
+          sh rust/tools/build_ffmpeg_runtime.sh windows-x86_64 dist/ffmpeg-runtime 2>&1 | tee build.log
+      - name: Build with Xcode
+        if: startsWith(matrix.target, 'macos-')
+        run: |
+          set -o pipefail
+          brew install nasm
+          command -v pkg-config >/dev/null || brew install pkgconf
+          sh rust/tools/build_ffmpeg_runtime.sh ${{ matrix.target }} dist/ffmpeg-runtime 2>&1 | tee build.log
+      - name: Summarize the build failure
+        if: failure()
+        run: tail -n 60 build.log | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A"; printf "::error title=Build log::" } { print }'; echo
+      - name: Install Rosetta for the Intel build
+        if: matrix.target == 'macos-x86_64'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Test
+        if: matrix.target != 'windows-x86_64'
+        run: python3 rust/tools/test_ffmpeg_runtime.py dist/ffmpeg-runtime/*.tar.xz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-runtime-${{ matrix.target }}
+          path: dist/ffmpeg-runtime/*.tar.xz
+          if-no-files-found: error
+  test-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-runtime-windows-x86_64
+          path: dist/ffmpeg-runtime
+      - name: Test
+        shell: bash
+        run: python rust/tools/test_ffmpeg_runtime.py dist/ffmpeg-runtime/*.tar.xz
+  publish:
+    needs: [build, test-windows]
+    if: startsWith(github.ref, 'refs/tags/ffmpeg-runtime-')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ffmpeg-runtime-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum *.tar.xz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" *.tar.xz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "FFmpeg runtime ${GITHUB_REF_NAME#ffmpeg-runtime-}" \
+            --notes "The FFmpeg executables Beaver3D's Sequence Export runs, built by .github/workflows/ffmpeg-runtime.yml from $GITHUB_SHA. This is not a Beaver3D release: rust/tools/setup_ffmpeg_runtime.py downloads these archives by checksum. Each archive holds the executable with its complete corresponding source (the FFmpeg and x264 source archives and rust/tools/build_ffmpeg_runtime.sh), its licenses and its build configuration."
