@@ -48,7 +48,7 @@ Platform prerequisites:
 
 | Platform | Requirements |
 | --- | --- |
-| Windows | Visual Studio Build Tools with Desktop development with C++, the Windows SDK, and the Rust MSVC toolchain. Run `python rust/tools/setup_dxc_runtime.py` before building to provision the pinned DirectX shader runtime. |
+| Windows | Visual Studio Build Tools with Desktop development with C++, the Windows SDK, and the Rust MSVC toolchain. The first build provisions the pinned DirectX shader runtime. |
 | macOS | Xcode Command Line Tools (`xcode-select --install`). The app packaging script also uses Swift and Apple's signing tools. Its legacy project converter targets macOS 14 or newer. |
 | Linux | A C++ toolchain, graphical desktop, graphics drivers, X11/Wayland development libraries, and an XDG desktop portal for file dialogs. |
 
@@ -62,13 +62,14 @@ sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-d
 Run the desktop application from the repository root:
 
 ```sh
-python rust/tools/setup_ffmpeg_runtime.py
 cargo run --release --locked --manifest-path rust/Cargo.toml
 ```
 
 FFmpeg is bundled for image-sequence export to animated GIF or H.264 MP4. The
-setup script downloads a pinned encoder and its notices; packaged applications
-include it and do not require a separate FFmpeg installation.
+first build runs `rust/tools/setup_ffmpeg_runtime.py` with Python 3 to download
+a pinned, checksum-verified encoder and its notices; later builds reuse it.
+Packaged applications include it and do not require a separate FFmpeg
+installation.
 
 For USD import, provision the project-local OpenUSD/OpenColorIO runtime first:
 

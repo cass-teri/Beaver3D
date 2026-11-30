@@ -96,6 +96,10 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 - FBX grayscale bump maps and authored normal-map strength are baked into tangent normal textures for the raster, CPU and GPU renderers. Normal and bump detail sharing UV placement are combined.
 - Missing textures, unsupported maps and skipped cameras or lights are listed under **Asset warnings**. FBX 6 and older files continue to request a re-export.
 
+### Building from source
+
+- A plain `cargo build` now works on a fresh checkout on every platform. The first build runs the setup scripts that download the pinned, checksum-verified FFmpeg runtime, and on Windows the DXC runtime, instead of stopping with "Pinned FFmpeg runtime missing or wrong architecture" (seen on Linux, which has no packaging script to run them). A runtime copied from another platform is replaced. Errors now say when Python 3 or network access is missing, or when a cross-compiled target's FFmpeg must be copied in.
+
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 
 First public Windows preview, based on application version 0.10.1.

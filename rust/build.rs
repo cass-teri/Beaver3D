@@ -3,6 +3,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 fn fingerprint(path: &Path, hash: &mut DefaultHasher) -> io::Result<()> {
@@ -38,19 +39,26 @@ fn main() -> io::Result<()> {
 fn stage_ffmpeg() -> io::Result<()> {
     let root = Path::new(".runtime/ffmpeg");
     println!("cargo:rerun-if-changed=.runtime/ffmpeg");
-    let os = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("windows") => "Windows",
-        Ok("macos") => "Darwin",
-        Ok("linux") => "Linux",
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let os = match target_os.as_str() {
+        "windows" => "Windows",
+        "macos" => "Darwin",
+        "linux" => "Linux",
         _ => return Err(io::Error::other("Unsupported FFmpeg target OS")),
     };
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo target arch");
     let expected = format!("imageio-ffmpeg-0.6.0/{os}/{arch}");
-    if fs::read_to_string(root.join("VERSION")).ok().as_deref() != Some(&expected) {
-        return Err(io::Error::other(
-            "Pinned FFmpeg runtime missing or wrong architecture. Run python rust/tools/setup_ffmpeg_runtime.py from the repository root.",
-        ));
+    let version = root.join("VERSION");
+    // The setup script fetches the FFmpeg for the machine it runs on, which is
+    // this build script's platform, so it cannot supply a cross-compiled copy.
+    if (std::env::consts::OS, std::env::consts::ARCH) != (target_os.as_str(), arch.as_str())
+        && !runtime_is_current(&version, &expected)
+    {
+        return Err(io::Error::other(format!(
+            "Pinned FFmpeg runtime for {os}/{arch} missing. rust/tools/setup_ffmpeg_runtime.py only provisions the FFmpeg for the machine it runs on: run it on a {os}/{arch} machine and copy rust/.runtime/ffmpeg here."
+        )));
     }
+    provision_runtime("FFmpeg", &version, &expected, "setup_ffmpeg_runtime.py")?;
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let destination = out
         .ancestors()
@@ -77,11 +85,14 @@ fn stage_dxc() -> io::Result<()> {
     }
     let root = Path::new(".runtime/dxc");
     println!("cargo:rerun-if-changed=.runtime/dxc");
-    if fs::read_to_string(root.join("VERSION")).ok().as_deref() != Some("v1.8.2505.1") {
-        return Err(io::Error::other(
-            "Pinned Windows DXC runtime missing. Run python rust/tools/setup_dxc_runtime.py from the repository root.",
-        ));
-    }
+    // The DXC archive carries every Windows architecture, so the setup script
+    // can provision it from any host.
+    provision_runtime(
+        "Windows DXC",
+        &root.join("VERSION"),
+        "v1.8.2505.1",
+        "setup_dxc_runtime.py",
+    )?;
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "x64",
         Ok("aarch64") => "arm64",
@@ -118,6 +129,66 @@ fn copy_if_changed(source: &Path, target: &Path) -> io::Result<()> {
         fs::write(target, data)?;
     }
     Ok(())
+}
+
+fn runtime_is_current(version: &Path, expected: &str) -> bool {
+    fs::read_to_string(version).ok().as_deref() == Some(expected)
+}
+
+// Pinned runtimes live in the git-ignored .runtime/ folder, so a fresh checkout
+// has none, and a folder copied from another platform has the wrong one. Run
+// the runtime's checksum-verifying setup script whenever its VERSION stamp is
+// missing or different, so a plain `cargo build` works on every platform.
+fn provision_runtime(name: &str, version: &Path, expected: &str, script: &str) -> io::Result<()> {
+    if runtime_is_current(version, expected) {
+        return Ok(());
+    }
+    let Some(python) = find_python() else {
+        return Err(io::Error::other(format!(
+            "Pinned {name} runtime missing and no Python 3 was found to provision it. Install Python 3, or run rust/tools/{script} with Python 3 from the repository root."
+        )));
+    };
+    let status = Command::new(python[0])
+        .args(&python[1..])
+        .arg(Path::new("tools").join(script))
+        // Keep the script's progress out of stdout, which Cargo reads for directives.
+        .stdout(io::stderr())
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "rust/tools/{script} could not provision the pinned {name} runtime ({status}); its output is above. The first build needs network access to download it."
+        )));
+    }
+    if !runtime_is_current(version, expected) {
+        return Err(io::Error::other(format!(
+            "rust/tools/{script} finished, but {} does not read {expected}.",
+            version.display()
+        )));
+    }
+    println!(
+        "cargo:warning=Provisioned the pinned {name} runtime ({expected}) with rust/tools/{script}; later builds reuse it."
+    );
+    Ok(())
+}
+
+// The first working Python 3. Unix installs `python3`; Windows installs `python`
+// and the `py` launcher, and its `python3` may be the Microsoft Store stub,
+// which fails this check like a missing interpreter.
+fn find_python() -> Option<&'static [&'static str]> {
+    let candidates: &[&[&str]] = if cfg!(windows) {
+        &[&["python"], &["py", "-3"], &["python3"]]
+    } else {
+        &[&["python3"], &["python"]]
+    };
+    candidates.iter().copied().find(|candidate| {
+        Command::new(candidate[0])
+            .args(&candidate[1..])
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 8))"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 // Explorer, Start menu shortcuts and the uninstall entry show the icon stored in

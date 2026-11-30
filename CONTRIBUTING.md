@@ -12,7 +12,7 @@ Contributions of original code are provided under the project's [MIT License](LI
 
 The Rust application is in `rust/`; Python import and setup tools are in `rust/tools/`. Keep `rust/Cargo.lock` committed. Vendored OpenPBR and GLM sources have pinned revisions documented in [rust/vendor/README.md](rust/vendor/README.md); preserve their upstream notices.
 
-Run `python rust/tools/setup_ffmpeg_runtime.py` before building or testing on any platform. Install the Windows DXC runtime before a Windows build and the OpenUSD runtime before testing USD import, as described in the root README. For development checks with an existing Python 3.12 installation, install `rust/tools/requirements-usd.txt` and set `BEAVER_USD_PYTHON` to that interpreter's absolute path. Run Python checks with that same interpreter.
+The first Cargo build provisions the pinned FFmpeg runtime, and on Windows the pinned DXC runtime, by running their setup scripts in `rust/tools/` with Python 3; it needs network access once. Install the OpenUSD runtime before testing USD import, as described in the root README. For development checks with an existing Python 3.12 installation, install `rust/tools/requirements-usd.txt` and set `BEAVER_USD_PYTHON` to that interpreter's absolute path. Run Python checks with that same interpreter.
 
 From the repository root, maintainers and contributors can run:
 

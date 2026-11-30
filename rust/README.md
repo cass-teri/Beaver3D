@@ -133,18 +133,13 @@ Load it through **Presets → Load studio preset…** after importing the USD. T
 updated loader merges this preset's rendering/display settings while retaining
 the scene camera, lighting, and environment. See [preset settings and scope](presets/README.md).
 
-Install stable Rust (1.88 or newer), then from the repository root:
-
-On Windows, provision the pinned DXC runtime once (Python 3, standard library only):
+Install stable Rust (1.88 or newer) and Python 3, then from the repository root:
 
 ```sh
-python rust/tools/setup_dxc_runtime.py
-```
-
-```sh
-python rust/tools/setup_ffmpeg_runtime.py
 cargo run --release --locked --manifest-path rust/Cargo.toml
 ```
+
+The first build provisions the pinned FFmpeg runtime, and on Windows the pinned DXC runtime, by running their setup scripts in `rust/tools/` (standard library only). It needs network access once; later builds reuse `rust/.runtime/`. A runtime copied from another platform is replaced automatically.
 
 The code targets macOS, Windows, and Linux. Only macOS has been verified locally. The repository includes a three-OS CI build/test matrix. Linux needs a graphical desktop, graphics drivers, X11/Wayland libraries and an XDG desktop portal for native file dialogs; see the workflow for build packages.
 
@@ -710,10 +705,12 @@ background with progress and cancellation. A complete export is committed only
 after successful encoding, and existing files are protected.
 
 FFmpeg is included beside development builds and in Windows/macOS packages;
-users do not need to install an encoder. Before a direct Cargo build, run
-`python rust/tools/setup_ffmpeg_runtime.py` once. The setup script verifies
-pinned platform downloads and retains provenance, licenses and FFmpeg source
-under `.runtime/ffmpeg/`; the packaging scripts provision it automatically.
+users do not need to install an encoder. The first Cargo build runs
+`rust/tools/setup_ffmpeg_runtime.py`, which verifies pinned platform downloads
+and retains provenance, licenses and FFmpeg source under `.runtime/ffmpeg/`.
+Cross-compiling needs the target platform's runtime copied into
+`rust/.runtime/ffmpeg/`, since the script provisions the FFmpeg for the machine
+it runs on.
 
 Animation sources, take selections, frame numbers and material-slot mappings are retained in portable projects. Appended animated models become separate console tracks. Frame changes preserve material edits, model placement, other models, studio lights and image layers. Camera framing remains fixed while playing; use **Frame all models** to reframe the current pose. Vertex-color encoding uses explicit layer `ColorSpace` metadata when present, otherwise Blender's default sRGB convention and linear colors for other exporters; vertex alpha is not imported.
 
