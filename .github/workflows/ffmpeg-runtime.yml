@@ -47,22 +47,29 @@ jobs:
           brew install nasm
           command -v pkg-config >/dev/null || brew install pkgconf
           sh rust/tools/build_ffmpeg_runtime.sh ${{ matrix.target }} dist/ffmpeg-runtime 2>&1 | tee build.log
-      - name: Summarize the build failure
-        if: failure()
-        run: tail -n 60 build.log | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A"; printf "::error title=Build log::" } { print }'; echo
-      - name: Install Rosetta for the Intel build
-        if: matrix.target == 'macos-x86_64'
-        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
-      - name: Test
-        if: matrix.target != 'windows-x86_64'
-        run: python3 rust/tools/test_ffmpeg_runtime.py dist/ffmpeg-runtime/*.tar.xz
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-runtime-${{ matrix.target }}
           path: dist/ffmpeg-runtime/*.tar.xz
           if-no-files-found: error
+      - name: Install Rosetta for the Intel build
+        if: matrix.target == 'macos-x86_64'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Test
+        if: matrix.target != 'windows-x86_64'
+        run: |
+          set -o pipefail
+          python3 rust/tools/test_ffmpeg_runtime.py dist/ffmpeg-runtime/*.tar.xz 2>&1 | tee test.log
+      - name: Summarize the failure
+        if: failure()
+        run: |
+          log=build.log
+          if [ -f test.log ]; then log=test.log; fi
+          tail -n 60 "$log" | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A"; printf "::error title=Log tail::" } { print }'; echo
   test-windows:
     needs: build
+    # Test the Windows build even when another target failed.
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
