@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-11-30 (Windows Preview)
 
+Second Windows preview, based on application version 0.11.0. It adds model turntables, OBJ and FBX import, FBX and Blender animation on a multi-track timeline, GIF and MP4 sequence export, a plugin system with Auto Retopology, Auto UV and an MCP Server for Claude and OpenAI Codex, round trips to ZBrush and Substance 3D Painter, hardware ray tracing with a faster BVH, and pause and resume for final renders. See [known limitations](#known-limitations) below.
+
+- Add model turntables and camera orbits on the animation timeline. **View → Turntable…** rotates the chosen model about a world axis, or orbits the camera around it, over a frame range and FPS, with signed sweeps, sweep presets and seamless loops that leave out the duplicated closing view. The turntable has its own timeline lane, plays and scrubs static models, and keeps imported animation tracks in time with it. Sequences render through the usual cancellable PNG and linear EXR jobs and the GIF/MP4 export, without changing the editor's pose or camera; **Remove** restores the captured orientation or camera. Turntables are saved in portable projects, and MCP `animation` sets them up with `action: "turntable"`.
+- The workspace bars, docked and floating inspectors, settings search, menus, dialogs and timeline share the turntable window's two-tone surfaces, keeping the existing category tints and selection colours. **File** and **Plugins** are menus at the start of the top bar, which no longer shows the app name.
 - **Sequence Export** loads a partially rendered sequence and exports the frames it has, instead of stopping with "Missing frame …". Missing frames are skipped, so the result is shorter than the planned range. A folder with no rendered frames is still refused.
 
 - Add the **Auto UV** plugin. It lays out new UVs for the selected model in the background, with progress and cancel: charts are cut along sharp edges, material borders and curvature and kept as discs, flattened with least squares conformal maps, cut again where they would fold, overlap, stretch or enclose a hollow, merged where neighbours flatten cleanly together, and packed by shape into the 0–1 square at one texel density with padding measured at a chosen texture size. Each material gets its own square, as Painter's Texture Sets expect, or all share one. A retopologized model keeps its rebuilt quads; other models keep their own polygons with imported quads restored, and animated models keep the layout in every pose. The panel previews the layout and reports chart count, coverage and stretch; **Show seams** draws the seams over the 3D view. **Revert** restores the previous UVs, also after saving and reopening the project. On the Studio Robot fixture (29,859 polygons, 7 materials) a release build makes 172 charts in 2.3 s, filling 72% of each material's square on average, with 1.5% average stretch.
@@ -101,6 +105,16 @@ Rendering speed work that keeps the converged image unchanged. Timing on real GP
 ### Building from source
 
 - A plain `cargo build` now works on a fresh checkout on every platform. The first build runs the setup scripts that download the pinned, checksum-verified FFmpeg runtime, and on Windows the DXC runtime, instead of stopping with "Pinned FFmpeg runtime missing or wrong architecture" (seen on Linux, which has no packaging script to run them). A runtime copied from another platform is replaced. Errors now say when Python 3 or network access is missing, or when a cross-compiled target's FFmpeg must be copied in.
+
+### Known limitations
+
+- Hardware ray tracing and the rendering speed work have been checked for correctness on software Vulkan but not yet timed on real GPUs. Hardware ray tracing is unavailable on macOS, where wgpu has no Metal ray queries.
+- The first launch on Windows compiles GPU shaders in the background for several minutes before GPU renders start; later launches use the shader cache.
+- Round trips to Substance 3D Painter and ZBrush pass automated checks but have not been validated end to end against live applications. The Painter plugin's live project return and material import, and ZBrush in-place SubTool updates on Windows and macOS, remain unconfirmed.
+- Turntables, Auto UV and USD export have not yet been exercised in a relaunched application through MCP. SpaceMouse free flight still needs physical-device checking and CPU/GPU image parity for the new camera offset.
+- One Auto Retopology regression test, which checks that UV seams stay tight after rebuilding, still fails (UV span 0.2503).
+- USD export from Auto Retopology and Auto UV writes constant material values only; texture maps are not written.
+- The Windows installer is unsigned and still needs clean-machine GPU verification. macOS and Linux packages, Windows ARM64 and other GPU vendors remain pending.
 
 ## 0.10.1 — 2026-11-25 (Windows Preview)
 

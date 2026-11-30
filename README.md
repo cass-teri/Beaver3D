@@ -93,7 +93,7 @@ To build the Windows x64 installer, install [Inno Setup 7](https://jrsoftware.or
 ./rust/build-windows.ps1
 ```
 
-This produces `dist/Beaver3D-0.10.1-windows-x64-setup.exe` and a SHA-256 checksum. The installer includes DXC, a local Python/OpenUSD/OpenColorIO runtime, the Microsoft C++ runtime, presets, and dependency notices. It installs for the current user without administrator access. The first preview is unsigned and still needs clean-machine GPU verification. See [the release guide](docs/RELEASING.md) for packaging and validation details. Linux packaging remains pending.
+This produces `dist/Beaver3D-0.11.0-windows-x64-setup.exe` and a SHA-256 checksum. The installer includes DXC, a local Python/OpenUSD/OpenColorIO runtime, the Microsoft C++ runtime, presets, and dependency notices. It installs for the current user without administrator access. The preview installer is unsigned and still needs clean-machine GPU verification. See [the release guide](docs/RELEASING.md) for packaging and validation details. Linux packaging remains pending.
 
 ## Getting started
 

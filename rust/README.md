@@ -492,7 +492,7 @@ useful.
 
 Re-import the original USD, or re-evaluate its retained source, to recover the
 new light geometry and subdivision in older snapshots. Build with
-`sh rust/build-macos.sh`; the resulting **Beaver3D.app** is version 0.10.0.
+`sh rust/build-macos.sh`; the resulting **Beaver3D.app** is version 0.11.0.
 The build refreshes the bundle's modification date as well as replacing its
 executable atomically.
 

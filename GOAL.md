@@ -90,6 +90,14 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [x] Add a manual GitHub Actions job for installer artifacts and install/uninstall verification.
   - [x] Publish the versioned Windows prerelease with the installer, checksum, and verified-platform limitations: [v0.10.1](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1).
 
+- [ ] Prepare and publish the 0.11.0 Windows preview.
+  - [x] Bump the application version to 0.11.0 in `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/build-macos.sh` and the docs that name it. Date the changelog entry, add the missing turntable, workspace and partial-sequence notes, move the source-build note into its own section, and list known limitations.
+  - [x] Apply `cargo fmt` to five files that failed the format check. Pass 404 Rust tests with 31 environment-dependent tests ignored and only the previously documented UV-seam failure (UV span 0.25032157); pass 20 Python USD importer tests with the bundled runtime.
+  - [x] Build the Windows release in `rust/target/openai-mcp` and refresh the stable MCP bridge. The normal release output is locked by the running app.
+  - [x] Clear strict Clippy's 48 diagnostics across 20 files with Clippy 0.1.99. Use fixed-size chunks, let chains and checked division; join every render worker with a non-short-circuiting fold instead of `all`; take `BufRead` for the distributed worker's input; move test modules last. Allow long renderer signatures and the extra digits of the CIE observer and generated upsampling tables. Clippy is clean on Windows; macOS- and Linux-only code was not linted locally. The same 404 tests pass with the UV-seam failure unchanged, and the Windows release build passes.
+  - [ ] Package and verify the installer, and record its verification in `docs/releases/0.11.0-windows-preview.md`.
+  - [ ] Tag `v0.11.0` and publish the GitHub prerelease.
+
 - [x] Launch the Windows application from shortcuts without a console window.
   - [x] Build a GUI-subsystem executable and suppress consoles for background helpers.
   - [x] Preserve command-line streams and make installer verification wait for the GUI executable.

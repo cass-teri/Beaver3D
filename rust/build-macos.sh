@@ -26,7 +26,7 @@ cat > "$app/Contents/Info.plist.next" <<'PLIST'
 <key>CFBundleDisplayName</key><string>Beaver3D</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Beaver3D.icns</string>
-<key>CFBundleShortVersionString</key><string>0.10.1</string>
+<key>CFBundleShortVersionString</key><string>0.11.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>CFBundleDocumentTypes</key><array>

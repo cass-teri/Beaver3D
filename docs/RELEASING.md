@@ -42,12 +42,12 @@ No GitHub settings are changed by these repository files.
 
 ## Prepare a version
 
-1. Update `rust/Cargo.toml` and its lockfile package version, plus `CFBundleShortVersionString` in `rust/build-macos.sh`, together. The current application version is 0.10.1.
+1. Update `rust/Cargo.toml` and its lockfile package version, plus `CFBundleShortVersionString` in `rust/build-macos.sh`, together. Also update the installer file name in `README.md` and this guide, and the macOS app version in `rust/README.md`. The current application version is 0.11.0.
 2. Move the relevant `CHANGELOG.md` notes into a dated version entry. State known platform and renderer limitations.
 3. Complete the source review and run CI. Inspect build results on macOS, Windows, and Linux; the existence of a workflow is not a passing result.
 4. Test native GPU behavior and representative import/render/export workflows on the actual supported hardware. Default headless tests do not establish GPU compatibility or visual parity.
 5. If publishing binaries, complete the packaging steps below before tagging. Keep release notes explicit about which artifacts and platforms were tested.
-6. Commit the final release changes, create an annotated tag such as `v0.10.1`, and push that tag. Create the GitHub Release from the reviewed tag; use a prerelease while compatibility remains experimental.
+6. Commit the final release changes, create an annotated tag such as `v0.11.0`, and push that tag. Create the GitHub Release from the reviewed tag; use a prerelease while compatibility remains experimental.
 
 ## Binary packaging
 
@@ -81,7 +81,7 @@ Each invocation creates a new staging directory under `rust/target/windows-packa
 
 The Rust dependency inventory is generated with locked Cargo metadata for the Windows target and includes build and test dependencies. License, copyright, and notice files are copied from the resolved Cargo sources. Crates that omit separate license files use the revision-specific notices in `rust/licenses/rust-supplemental/`; `sources.json` records upstream URLs and hashes. After dependency updates, run `python rust/tools/collect_rust_notices.py` to refresh these supplemental notices, review them, and commit them. Packaging stops when a resolved dependency has no notice texts.
 
-The installer does not change file associations or install system-wide prerequisites. It offers an optional desktop shortcut, adds a Start menu entry, and registers an uninstaller. User projects are not part of its uninstall file list. Run `./rust/tools/test_windows_installer.ps1 -Installer ./dist/Beaver3D-0.10.1-windows-x64-setup.exe` to verify installed file hashes, runtime imports, application USD imports, and uninstallation. It refuses to replace an existing registered installation; use a separate Windows account in that case. Also test the package on a clean Windows x64 machine; local installation on a development machine does not establish compatibility elsewhere.
+The installer does not change file associations or install system-wide prerequisites. It offers an optional desktop shortcut, adds a Start menu entry, and registers an uninstaller. User projects are not part of its uninstall file list. Run `./rust/tools/test_windows_installer.ps1 -Installer ./dist/Beaver3D-0.11.0-windows-x64-setup.exe` to verify installed file hashes, runtime imports, application USD imports, and uninstallation. It refuses to replace an existing registered installation; use a separate Windows account in that case. Also test the package on a clean Windows x64 machine; local installation on a development machine does not establish compatibility elsewhere.
 
 `.github/workflows/windows-release.yml` builds and uploads installer artifacts on manual dispatch. It does not publish a GitHub Release. macOS and Linux releases can be built on their respective GitHub-hosted runners without owning those machines; those packaging jobs and native hardware validation remain separate work.
 
@@ -90,5 +90,6 @@ The installer does not change file associations or install system-wide prerequis
 - Project license, contributor/security documentation, templates, and source CI configuration are prepared.
 - Project and bundled-asset notices are included in macOS packaging.
 - The [Windows x64 v0.10.1 prerelease](https://github.com/cass-teri/Beaver3D/releases/tag/v0.10.1) is published with its installer and SHA-256 checksum, bundled runtimes, and dependency notices. See [its release notes](releases/0.10.1-windows-preview.md) for actual verification and remaining limitations.
+- Version 0.11.0 is prepared: the version is bumped and its changelog entry is dated with known limitations. Its installer has not been packaged or verified, and it has not been tagged or published.
 - macOS/Linux packaging validation, Windows clean-machine testing, and signing remain pending.
 - Pushing source, creating a tag, changing GitHub settings, and publishing a GitHub Release are separate actions.
