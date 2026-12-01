@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Auto Retopology with **Guide edge loops** no longer occasionally leaves faces folded over, facing into the model. Collapsing edges onto the edge-loop lattice and snapping vertices onto it checked each step only against a face's current orientation, so several small turns could turn a face inside out, and splitting edges at lattice points was not checked at all. Each step must now keep its faces on the side the surrounding surface faces. A rebuilt quad that ends up concave is now split into render triangles along the diagonal inside it, instead of the shorter diagonal, which can fold one triangle over. On test spheres whose vertices were nudged by a few units in the last place, as another platform's math library does, 17 of 300 guided runs had folded faces and none do now; macOS CI's symmetry test hit one.
+
 ### Building from source
 
 - Builds with Rust 1.100 stage DXC, the FFmpeg runtime and the Windows icon beside the application again. Cargo 1.100 moved build-script output one folder deeper, so they landed in `target/<profile>/build/`, where the application, and the Windows packager, did not look. Cargo 1.100 also builds test binaries there, so native tests load DXC from the provisioned runtime.

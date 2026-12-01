@@ -115,17 +115,31 @@ impl Mesh {
 
     /// Corner indices of the render triangles: quads split along their
     /// shorter diagonal in the stored positions, so every pose of an animated
-    /// model splits each quad the same way.
+    /// model splits each quad the same way. A concave quad splits along the
+    /// one diagonal inside it; the other folds one triangle over.
     pub(crate) fn split(&self, polygon: &Polygon) -> &'static [usize] {
+        const ALONG_02: &[usize] = &[0, 1, 2, 0, 2, 3];
+        const ALONG_13: &[usize] = &[0, 1, 3, 1, 2, 3];
         if polygon.sides == 3 {
             return &[0, 1, 2];
         }
         let p = polygon.vertices.map(|v| wide(self.positions[v as usize]));
+        let inside = |[a, b, c, d]: [usize; 4]| {
+            dot64(
+                area_vector(&[p[a], p[b], p[c]]),
+                area_vector(&[p[a], p[c], p[d]]),
+            ) > 0.
+        };
+        match (inside([0, 1, 2, 3]), inside([1, 2, 3, 0])) {
+            (true, false) => return ALONG_02,
+            (false, true) => return ALONG_13,
+            _ => {}
+        }
         let d = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>();
         if d(p[0], p[2]) <= d(p[1], p[3]) {
-            &[0, 1, 2, 0, 2, 3]
+            ALONG_02
         } else {
-            &[0, 1, 3, 1, 2, 3]
+            ALONG_13
         }
     }
 

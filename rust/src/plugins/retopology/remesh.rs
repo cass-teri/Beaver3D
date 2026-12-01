@@ -499,6 +499,21 @@ impl Work {
                 Some(chain) => source.project_chain(chain, mid),
                 None => source.project(self.patch[ef[0] as usize], mid),
             };
+            // A lattice point can lie off the edge: each new face, the old one
+            // with an end of the edge moved there, must not fold over.
+            let folds = ef.iter().any(|&f| {
+                let face = self.faces[f as usize];
+                let p = face.map(|v| self.pos[v as usize]);
+                let normal = |p: [P; 3]| cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                (0..3).filter(|&i| face[i] == a || face[i] == b).any(|i| {
+                    let mut moved = p;
+                    moved[i] = projected;
+                    dot(normal(moved), normal(p)) <= 0.
+                })
+            });
+            if folds {
+                continue;
+            }
             let m = self.pos.len() as u32;
             self.pos.push(projected);
             self.corner.push(false);
@@ -647,7 +662,19 @@ impl Work {
                 }
             }
             let tiny = 1e-14 * local(keep).powi(4);
-            // Surviving faces must not fold over or degenerate.
+            let normal = |p: [P; 3]| cross(sub(p[1], p[0]), sub(p[2], p[0]));
+            let around = adj
+                .of(a)
+                .iter()
+                .chain(adj.of(b))
+                .map(|&f| self.faces[f as usize])
+                .filter(|face| face[0] != DEAD && (face.contains(&a) || face.contains(&b)))
+                .fold([0.; 3], |sum, face| {
+                    add(sum, normalize(normal(face.map(|v| self.pos[v as usize]))))
+                });
+            // Surviving faces must not fold over or degenerate. Each collapse
+            // may turn a face a little, so also hold it to the surface around
+            // the edge, or faces turned by earlier collapses fold over.
             let mut kept_faces: Vec<[u32; 3]> = Vec::new();
             let mut moved_faces: Vec<[u32; 3]> = Vec::new();
             for &f in adj.of(a).iter().chain(adj.of(b)) {
@@ -655,19 +682,18 @@ impl Work {
                 if face[0] == DEAD || ef.contains(&f) || !(face.contains(&a) || face.contains(&b)) {
                     continue;
                 }
-                let before = cross(
-                    sub(self.pos[face[1] as usize], self.pos[face[0] as usize]),
-                    sub(self.pos[face[2] as usize], self.pos[face[0] as usize]),
-                );
-                let p = face.map(|v| {
+                let before = normal(face.map(|v| self.pos[v as usize]));
+                let after = normal(face.map(|v| {
                     if v == a || v == b {
                         target
                     } else {
                         self.pos[v as usize]
                     }
-                });
-                let after = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-                if length2(after) <= tiny || dot(normalize(after), normalize(before)) < 0.2 {
+                }));
+                if length2(after) <= tiny
+                    || dot(normalize(after), normalize(before)) < 0.2
+                    || dot(after, around) <= 0.
+                {
                     continue 'edges;
                 }
                 let mut sorted = face.map(|v| if v == remove { keep } else { v });
@@ -885,8 +911,11 @@ impl Work {
                 });
                 let before = cross(sub(p[1], p[0]), sub(p[2], p[0]));
                 let after = cross(sub(moved[1], moved[0]), sub(moved[2], moved[0]));
+                // Each move of a face's corners turns it a little; together
+                // they can fold it over, so it must also face the surface's way.
                 length2(after) > 1e-12 * length2(before)
                     && dot(normalize(after), normalize(before)) > 0.3
+                    && dot(after, lattice.normal[v]) > 0.
             });
             if ok {
                 self.pos[v] = target;
@@ -2975,6 +3004,56 @@ pub(crate) mod tests {
                 assert!(crate::document::dot(n, t.positions[0]) > 0., "inward face");
             }
         }
+    }
+
+    /// `triangles` with every vertex moved by a few units in the last place,
+    /// the way another platform's `sin` and `cos` change `uv_sphere`.
+    fn nudged(triangles: &[Triangle], seed: u64) -> Vec<Triangle> {
+        let mut out = triangles.to_vec();
+        for p in out.iter_mut().flat_map(|t| &mut t.positions) {
+            let mut h = (seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for v in *p {
+                h = (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01B3);
+            }
+            let f = ((h >> 11) as f64 / (1u64 << 53) as f64 * 2. - 1.) as f32;
+            *p = p.map(|v| v * (1. + 4e-7 * f));
+        }
+        out
+    }
+
+    #[test]
+    fn guided_remeshing_does_not_fold_faces_over() {
+        // On Windows each of these left faces facing into the sphere before
+        // the fold checks and the concave-quad split.
+        let sphere = uv_sphere(40, 80, 1.);
+        let mut folded = Vec::new();
+        for (seed, mirrored) in [(1, true), (129, true), (139, false)] {
+            let params = Params {
+                symmetry: if mirrored {
+                    vec![plane_x()]
+                } else {
+                    Vec::new()
+                },
+                ..guided(1600, 0.5)
+            };
+            let mesh = run(&nudged(&sphere, seed), &params).mesh;
+            let inward = mesh
+                .triangles()
+                .iter()
+                .filter(|t| {
+                    let [a, b, c] = t.positions;
+                    let n = crate::document::cross(
+                        crate::document::sub(b, a),
+                        crate::document::sub(c, a),
+                    );
+                    crate::document::dot(n, a) <= 0.
+                })
+                .count();
+            if inward > 0 {
+                folded.push((seed, inward));
+            }
+        }
+        assert!(folded.is_empty(), "inward faces (seed, count): {folded:?}");
     }
 
     #[test]
