@@ -355,7 +355,8 @@ fn application_exports_and_plugin_jobs_work_over_mcp() {
         session.ok("render_export", json!({"action":action,"path":path}));
         // Import/camera commands must not replace the scene under a render.
         session.refused("scene_camera", json!({"action":"reset"}));
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // As long as a tool call: a busy CI runner took over 30 s for the layered export.
+        let deadline = Instant::now() + Duration::from_secs(120);
         while session.app.output_job.is_some() {
             assert!(Instant::now() < deadline, "{}", session.app.status);
             session.frame();

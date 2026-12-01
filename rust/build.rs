@@ -59,12 +59,7 @@ fn stage_ffmpeg() -> io::Result<()> {
         )));
     }
     provision_runtime("FFmpeg", &version, &expected, "setup_ffmpeg_runtime.py")?;
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    let destination = out
-        .ancestors()
-        .nth(3)
-        .expect("Cargo profile directory")
-        .join("runtime/ffmpeg");
+    let destination = profile_dir().join("runtime/ffmpeg");
     fs::create_dir_all(&destination)?;
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -84,8 +79,20 @@ fn stage_ffmpeg() -> io::Result<()> {
     Ok(())
 }
 
-// Windows uses DX12 + DXC. Stage both runtime libraries and their licenses for
-// the app and native tests, without relying on a globally installed Windows SDK.
+// Cargo's profile folder, where it places the application. OUT_DIR sits inside
+// its build/ folder, at a depth that differs between Cargo versions.
+fn profile_dir() -> PathBuf {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    out.ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .expect("Cargo profile directory")
+        .to_owned()
+}
+
+// Windows uses DX12 + DXC. Stage both runtime libraries and their licenses
+// beside the app, without relying on a globally installed Windows SDK. Native
+// tests load the provisioned copy instead (see gpu::dxc_path).
 fn stage_dxc() -> io::Result<()> {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());
@@ -106,26 +113,24 @@ fn stage_dxc() -> io::Result<()> {
         Ok("x86") => "x86",
         _ => return Err(io::Error::other("Unsupported Windows DXC architecture")),
     };
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    let profile = out.ancestors().nth(3).expect("Cargo profile directory");
-    for destination in [profile.to_owned(), profile.join("deps")] {
-        fs::create_dir_all(&destination)?;
-        for name in ["dxcompiler.dll", "dxil.dll"] {
-            copy_if_changed(
-                &root.join("bin").join(arch).join(name),
-                &destination.join(name),
-            )?;
-        }
-        for name in [
-            "LICENSE-LLVM.txt",
-            "LICENSE-MIT.txt",
-            "LICENSE-MS.txt",
-            "ReleaseNotes.md",
-        ] {
-            let target = destination.join("dxc-licenses").join(name);
-            fs::create_dir_all(target.parent().unwrap())?;
-            copy_if_changed(&root.join(name), &target)?;
-        }
+    let destination = profile_dir();
+    fs::create_dir_all(destination.join("dxc-licenses"))?;
+    for name in ["dxcompiler.dll", "dxil.dll"] {
+        copy_if_changed(
+            &root.join("bin").join(arch).join(name),
+            &destination.join(name),
+        )?;
+    }
+    for name in [
+        "LICENSE-LLVM.txt",
+        "LICENSE-MIT.txt",
+        "LICENSE-MS.txt",
+        "ReleaseNotes.md",
+    ] {
+        copy_if_changed(
+            &root.join(name),
+            &destination.join("dxc-licenses").join(name),
+        )?;
     }
     Ok(())
 }
@@ -234,8 +239,7 @@ fn embed_windows_icon() -> io::Result<()> {
         fs::write(&res, res_file(&images))?;
         fs::write(&stamp, key)?;
     }
-    let profile = out.ancestors().nth(3).expect("Cargo profile directory");
-    copy_if_changed(&ico, &profile.join("Beaver3D.ico"))?;
+    copy_if_changed(&ico, &profile_dir().join("Beaver3D.ico"))?;
     // link.exe and lld-link accept compiled .res files directly.
     println!("cargo:rustc-link-arg-bins={}", res.display());
     Ok(())

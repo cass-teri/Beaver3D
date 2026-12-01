@@ -55,8 +55,8 @@ unsafe extern "C" fn message(_: u32, kind: u32, pointer: *const u8) {
             input.buttons = buttons;
         }
         3 => {
-            for i in 0..6 {
-                input.axes[i] += field(30 + i * 2) as i16 as f32;
+            for (i, axis) in input.axes.iter_mut().enumerate() {
+                *axis += field(30 + i * 2) as i16 as f32;
             }
         }
         _ => return,

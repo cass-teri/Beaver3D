@@ -217,11 +217,29 @@ pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
     descriptor
 }
 
+/// The build script stages DXC beside the application. Cargo places test
+/// binaries elsewhere, so they load the provisioned runtime; DXC 1.8.2505 uses
+/// its internal validator and does not look for dxil.dll beside the binary.
 #[cfg(target_os = "windows")]
 fn dxc_path() -> std::path::PathBuf {
-    std::env::current_exe()
+    let packaged = std::env::current_exe()
         .expect("Windows executable path")
-        .with_file_name("dxcompiler.dll")
+        .with_file_name("dxcompiler.dll");
+    #[cfg(test)]
+    if !packaged.is_file() {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else if cfg!(target_arch = "x86") {
+            "x86"
+        } else {
+            "x64"
+        };
+        return std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".runtime/dxc/bin")
+            .join(arch)
+            .join("dxcompiler.dll");
+    }
+    packaged
 }
 
 /// Every Beaver3D device, including the display device eframe opens. DX12
@@ -2532,11 +2550,8 @@ mod tests {
             panic!("Windows must use the packaged DXC compiler");
         };
         let compiler = std::path::Path::new(&dxc_path);
-        assert_eq!(compiler.parent(), std::env::current_exe().unwrap().parent());
-        assert!(
-            compiler.is_file(),
-            "DXC runtime must be staged beside tests"
-        );
+        assert!(compiler.is_absolute());
+        assert!(compiler.is_file(), "Pinned DXC runtime must be provisioned");
         assert!(compiler.with_file_name("dxil.dll").is_file());
     }
     #[test]

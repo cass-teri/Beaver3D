@@ -3154,9 +3154,11 @@ pub(crate) mod tests {
                 let span = u.iter().copied().fold(f32::NEG_INFINITY, f32::max)
                     - u.iter().copied().fold(f32::INFINITY, f32::min);
                 let near_pole = triangle.positions.iter().any(|p| p[1].abs() > 0.995);
-                // No polygon wraps across the u = 0 / u = 1 seam.
+                // No polygon wraps across the u = 0 / u = 1 seam; one that did
+                // would span more than half of u. Near the poles, faces
+                // legitimately span a quarter of it.
                 assert!(
-                    near_pole || span < 0.25,
+                    near_pole || span < 0.5,
                     "UVs span {span}: {:?}",
                     triangle.uv
                 );

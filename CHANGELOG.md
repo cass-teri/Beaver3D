@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Building from source
+
+- Builds with Rust 1.100 stage DXC, the FFmpeg runtime and the Windows icon beside the application again. Cargo 1.100 moved build-script output one folder deeper, so they landed in `target/<profile>/build/`, where the application, and the Windows packager, did not look. Cargo 1.100 also builds test binaries there, so native tests load DXC from the provisioned runtime.
+- The Auto Retopology UV-seam test listed among 0.11.0's known limitations did not find a regression. The face it reported lies near a pole, where faces legitimately span a wide range of u, and does not cross the seam; Windows' math library put its span at 0.2503, just over the test's 0.25 limit. The test now accepts spans under 0.5, which every face crossing the seam exceeds.
+
 ## 0.11.0 — 2026-11-30 (Windows Preview)
 
 Second Windows preview, based on application version 0.11.0. It adds model turntables, OBJ and FBX import, FBX and Blender animation on a multi-track timeline, GIF and MP4 sequence export, a plugin system with Auto Retopology, Auto UV and an MCP Server for Claude and OpenAI Codex, round trips to ZBrush and Substance 3D Painter, hardware ray tracing with a faster BVH, and pause and resume for final renders. See [known limitations](#known-limitations) below.
