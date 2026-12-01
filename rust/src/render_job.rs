@@ -2297,6 +2297,9 @@ pub(crate) mod tests {
     #[test]
     fn environment_visibility_keeps_camera_color_and_independent_png_alpha() {
         let mut req = request();
+        req.assets.environment = Some(std::sync::Arc::new(crate::assets::Environment::uniform(
+            [0.22; 3],
+        )));
         req.full_render = true;
         req.options.environment_background = true;
         req.options.environment_reflections = false;
@@ -2569,6 +2572,10 @@ pub(crate) mod tests {
         use crate::shader_presets::{PaintedCinema, ShaderPreset};
         let render = |pass, layers| {
             let mut req = request();
+            // The ambient layer is lit by the environment image.
+            req.assets.environment = Some(std::sync::Arc::new(
+                crate::assets::Environment::uniform([0.22; 3]),
+            ));
             req.size = [16, 16];
             req.samples = 4;
             req.full_render = true;

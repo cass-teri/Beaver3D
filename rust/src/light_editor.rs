@@ -90,17 +90,24 @@ impl BeaverApp {
             self.output_options().focal,
         )
     }
-    pub(crate) fn scene_lights_panel(&mut self, ui: &mut egui::Ui) {
-        if !self.import_in_progress() {
-            let added = editor_lights::ensure_studio(&mut self.doc, &self.camera, self.light_angle);
-            for _ in 0..added {
-                self.assets.materials.push(Default::default());
-            }
-            if added > 0 {
-                self.unsaved = true;
-                self.dirty = true;
-            }
+    /// Give the scene its key, fill and rim light objects, so the lights list
+    /// shows every studio light the renderer uses, whether or not this panel
+    /// has been opened.
+    pub(crate) fn ensure_studio_lights(&mut self) {
+        if self.import_in_progress() {
+            return;
         }
+        let added = editor_lights::ensure_studio(&mut self.doc, &self.camera, self.light_angle);
+        for _ in 0..added {
+            self.assets.materials.push(Default::default());
+        }
+        if added > 0 {
+            self.unsaved = true;
+            self.dirty = true;
+        }
+    }
+    pub(crate) fn scene_lights_panel(&mut self, ui: &mut egui::Ui) {
+        self.ensure_studio_lights();
         section(ui, "SCENE LIGHTS");
         if controls::action(
             ui,
@@ -488,6 +495,28 @@ impl BeaverApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn studio_lights_exist_without_opening_the_lights_panel() {
+        let mut app = crate::model_editor::tests::app();
+        assert!(editor_lights::all(&app.doc).is_empty());
+        let implicit = editor_lights::studio_options(&app.doc, &app.camera, app.light_angle);
+        app.ensure_studio_lights();
+        let roles: Vec<_> = editor_lights::all(&app.doc)
+            .into_iter()
+            .filter_map(|(_, light)| light.studio_role)
+            .collect();
+        assert_eq!(roles, ["key", "fill", "rim"]);
+        assert_eq!(app.assets.materials.len(), app.doc.materials.len());
+        // The visible rig lights the scene exactly as the implicit one did.
+        let visible = editor_lights::studio_options(&app.doc, &app.camera, app.light_angle);
+        assert_eq!(visible.1, implicit.1);
+        assert_eq!(visible.2, implicit.2);
+        for (a, b) in visible.0.iter().zip(implicit.0) {
+            assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-5), "{a:?} {b:?}");
+        }
+        app.ensure_studio_lights();
+        assert_eq!(editor_lights::all(&app.doc).len(), 3);
+    }
     #[test]
     fn axis_drag_tracks_perspective_and_orthographic_projection() {
         let rect = egui::Rect::from_min_size(egui::pos2(110., 70.), egui::vec2(800., 500.));

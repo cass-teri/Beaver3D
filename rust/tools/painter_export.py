@@ -1,14 +1,23 @@
 # Executed in Painter's Python interpreter by import_spp.py.
 import json
 import pathlib
+import time
 import substance_painter.export as painter_export
 import substance_painter.textureset as textureset
 
 _directory = pathlib.Path(_beaver_directory)
 def _progress(message):
+    # Beaver polls this file, and Windows refuses to replace a file another
+    # process (Beaver, an antivirus scan) has open. Progress is advisory:
+    # retry briefly, then skip this update rather than fail the export.
     temporary = _directory / 'PainterProgress.next'
-    temporary.write_text(json.dumps({'message': message}))
-    temporary.replace(_directory / 'PainterProgress.json')
+    for _ in range(40):
+        try:
+            temporary.write_text(json.dumps({'message': message}))
+            temporary.replace(_directory / 'PainterProgress.json')
+            return
+        except PermissionError:
+            time.sleep(.025)
 
 
 _sets = textureset.all_texture_sets()

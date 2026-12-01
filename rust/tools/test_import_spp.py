@@ -144,6 +144,28 @@ class BridgeTests(unittest.TestCase):
             import_spp.progress(directory, 'Exporting texture set 2/3')
             self.assertEqual(json.loads((directory / 'PainterProgress.json').read_text())['message'], 'Exporting texture set 2/3')
 
+    def test_progress_waits_out_a_locked_file_and_never_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            published = directory / 'PainterProgress.json'
+            replace = pathlib.Path.replace
+            attempts = []
+
+            def locked_twice(path, target):
+                attempts.append(target)
+                if len(attempts) <= 2:
+                    raise PermissionError(5, 'Access is denied')
+                return replace(path, target)
+
+            with patch.object(pathlib.Path, 'replace', locked_twice), patch.object(import_spp.time, 'sleep'):
+                import_spp.progress(directory, 'Exporting texture set 6/7')
+            self.assertEqual(len(attempts), 3)
+            self.assertEqual(json.loads(published.read_text())['message'], 'Exporting texture set 6/7')
+            with patch.object(pathlib.Path, 'replace', side_effect=PermissionError(5, 'Access is denied')), \
+                 patch.object(import_spp.time, 'sleep'):
+                import_spp.progress(directory, 'Exporting texture set 7/7')
+            self.assertEqual(json.loads(published.read_text())['message'], 'Exporting texture set 6/7')
+
 
 if __name__ == '__main__':
     unittest.main()

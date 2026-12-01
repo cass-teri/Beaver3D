@@ -137,6 +137,10 @@ fn native_cached_dxil_uses_the_hlsl_wgpu_generates() {
         );
     }
 }
+/// Light a request evenly from every direction with a uniform environment.
+fn uniform_sky(req: &mut Request) {
+    req.assets.environment = Some(Arc::new(crate::assets::Environment::uniform([0.22; 3])));
+}
 fn request(document: Document) -> Request {
     let assets = SceneAssets::new(&document);
     Request {
@@ -527,6 +531,7 @@ fn native_paged_geometry_and_texture_match_resident_samples() {
     });
 
     let mut req = request(doc);
+    uniform_sky(&mut req);
     req.camera.distance = 0.5;
     req.options.ambient = 1.;
     req.samples = 3;
@@ -584,6 +589,7 @@ fn native_gpu_buffer_budget_falls_back_to_cpu() {
 fn native_environment_visibility() {
     let context = device(wgpu::Limits::default());
     let mut req = request(Document::sphere());
+    uniform_sky(&mut req);
     req.options.ambient = 1.;
     req.options.environment_background = true;
     req.full_render = true;
@@ -1066,6 +1072,7 @@ fn native_compute_regression() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/TexturedTriangle.beaver");
     let (doc, _) = Document::load(&path).unwrap();
     let mut req = request(doc);
+    uniform_sky(&mut req);
     req.options.ambient = 1.;
     req.samples = 256;
     let reference = cpu(&req);
@@ -1250,6 +1257,7 @@ fn native_compute_regression() {
     let mut export = request(Document::sphere());
     export.gpu = Some(crate::render_job::RenderGpu::Context(context.clone()));
     export.denoise = crate::denoise::Settings::default();
+    uniform_sky(&mut export);
     export.options.ambient = 1.;
     export.options.environment_background = true;
     export.full_render = true;
@@ -1457,6 +1465,8 @@ fn native_studio_directions_and_colors_match_cpu() {
     req.options.fill = 0.;
     req.options.ambient = 1.;
     req.options.shader = ShaderPreset::Toon;
+    // Toon shadow ambient lights only a scene with an environment image.
+    uniform_sky(&mut req);
     for (ambient, lit) in [(0., false), (1., true)] {
         req.options.transport.toon_shadow_ambient = ambient;
         let reference = cpu(&req);

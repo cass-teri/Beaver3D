@@ -557,7 +557,18 @@ fn spherical(d: V3, rotation: f32) -> [f32; 2] {
 }
 impl Environment {
     pub fn decode(data: &[u8]) -> Result<Self, String> {
-        let image = decode_image(data)?;
+        Ok(Self::from_image(decode_image(data)?))
+    }
+    /// A sky of constant linear `radiance` in every direction.
+    #[cfg(test)]
+    pub(crate) fn uniform(radiance: V3) -> Self {
+        Self::from_image(DynamicImage::ImageRgb32F(image::ImageBuffer::from_pixel(
+            8,
+            4,
+            image::Rgb(radiance),
+        )))
+    }
+    fn from_image(image: DynamicImage) -> Self {
         let linear = matches!(
             image,
             DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)
@@ -608,11 +619,11 @@ impl Environment {
             levels.push(levels.last().unwrap().downsample());
         }
         let sampling = crate::environment_sampling::Distribution::new(&levels[0]);
-        Ok(Self {
+        Self {
             sampling,
             levels,
             irradiance,
-        })
+        }
     }
     pub(crate) fn source(&self) -> &ImageMap {
         &self.levels[0]

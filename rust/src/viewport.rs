@@ -532,6 +532,12 @@ fn rasterize(
     let height = height.max(1);
     let paint_layers = o.paint_layers();
     let other = paint_layers.map_or(1., |paint| paint.weights()[7]);
+    // Toon shadows take their ambient fill from the environment image.
+    let toon_ambient = if assets.environment.is_some() {
+        o.ambient * o.transport.toon_shadow_ambient
+    } else {
+        0.
+    };
     let bg = if paint_layers.is_some_and(|paint| paint.pass != 0 && other == 0.) {
         Color32::BLACK
     } else {
@@ -550,9 +556,12 @@ fn rasterize(
         },
     );
     let mut depth = vec![f32::INFINITY; width * height];
-    let mut contact_lighting =
-        (navigation && o.shader == ShaderPreset::OpenPbr && !o.wire && o.ambient > 0.)
-            .then(|| vec![ContactLighting::default(); width * height]);
+    let mut contact_lighting = (navigation
+        && o.shader == ShaderPreset::OpenPbr
+        && !o.wire
+        && o.ambient > 0.
+        && assets.environment.is_some())
+    .then(|| vec![ContactLighting::default(); width * height]);
     let mut layer_base = doc
         .materials
         .iter()
@@ -830,8 +839,9 @@ fn rasterize(
                     cosine.powf(2. + (1. - rough).powi(3) * 250.)
                 };
                 let spec = highlight(unit(add(light, [0., 0., 1.]))) * o.key;
-                let mut indirect_diffuse = [o.ambient * 0.22; 3];
-                let mut indirect_specular = [o.ambient * 0.15; 3];
+                // Indirect light comes only from an environment image.
+                let mut indirect_diffuse = [0.; 3];
+                let mut indirect_specular = [0.; 3];
                 let ramp = shader.ramp();
                 let eye = || {
                     if o.ortho {
@@ -906,10 +916,7 @@ fn rasterize(
                 } else if ramp[0] > 0. {
                     let illumination = std::array::from_fn(|i| {
                         diffuse[i] * (2. / std::f32::consts::PI)
-                            + o.ambient
-                                * o.environment_tint[i]
-                                * ramp[0]
-                                * o.transport.toon_shadow_ambient
+                            + toon_ambient * o.environment_tint[i] * ramp[0]
                             + area_diffuse[i]
                     });
                     if let Some([response, specular_mask, rim_mask]) = paint_settings {
@@ -928,11 +935,7 @@ fn rasterize(
                             });
                         }
                         layers[3] = std::array::from_fn(|i| {
-                            pigment[i]
-                                * o.ambient
-                                * o.environment_tint[i]
-                                * ramp[0]
-                                * o.transport.toon_shadow_ambient
+                            pigment[i] * toon_ambient * o.environment_tint[i] * ramp[0]
                         });
                         layers[4] = std::array::from_fn(|i| pigment[i] * area_diffuse[i]);
                         layers[6] = emission;
@@ -1276,7 +1279,10 @@ mod texture_render_tests {
             pitch: 0.,
             ..Default::default()
         };
-        let assets = SceneAssets::new(&doc);
+        let mut assets = SceneAssets::new(&doc);
+        assets.environment = Some(std::sync::Arc::new(crate::assets::Environment::uniform(
+            [0.22; 3],
+        )));
         let mut options = options();
         options.ortho = true;
         options.key = 0.;
@@ -1298,6 +1304,35 @@ mod texture_render_tests {
         options.key = 1.;
         let [raster, navigation] = images(&options);
         assert_eq!(raster, navigation);
+    }
+
+    #[test]
+    fn unlit_scene_without_an_environment_image_is_black() {
+        let doc = Document::sphere();
+        let camera = Camera::default();
+        let mut o = options();
+        o.key = 0.;
+        o.fill = 0.;
+        o.rim = 0.;
+        o.ambient = 1.;
+        let mut assets = SceneAssets::new(&doc);
+        let center = 40 * 80 + 40;
+        let images = |assets: &SceneAssets| {
+            [
+                render_with_alpha(&doc, &camera, 80, 80, &o, assets, None),
+                render(&doc, &camera, 80, 80, &o, assets),
+                super::navigation::render(&doc, &camera, 80, 80, &o, assets),
+            ]
+        };
+        for image in images(&assets) {
+            assert_eq!(image.pixels[center], Color32::BLACK);
+        }
+        assets.environment = Some(std::sync::Arc::new(crate::assets::Environment::uniform(
+            [0.22; 3],
+        )));
+        for image in images(&assets) {
+            assert!(image.pixels[center].r() > 10);
+        }
     }
 
     #[test]

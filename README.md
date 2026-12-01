@@ -4,7 +4,8 @@ Beaver3D is an open-source desktop studio renderer for preparing, lighting, and 
 
 **Status:** early development. Features, rendering results, and project formats may change. macOS, Windows, and Linux are targeted; the [CI workflow](.github/workflows/rust.yml) covers all three. GPU compatibility and visual results require testing on real hardware.
 
-![Beaver3D workspace showing a character model, material controls, and the animation timeline](docs/Screenshot%202026-11-26%20074424.png)
+![Beaver3D workspace showing a character model, material controls, and the animation 
+timeline](docs/images/Screenshot%202026-11-30%20183732.png)
 
 ## Rendering comparison
 
@@ -15,7 +16,7 @@ Beaver3D is an open-source desktop studio renderer for preparing, lighting, and 
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/openpbr-goal.jpg" width="480" height="270" alt="OpenPBR Shader Playground rendered in Arnold: the reference goal"></td>
-    <td width="50%"><img src="docs/images/beaver3d-best.png" width="480" height="270" alt="Beaver3D's best comparison render, displayed with ACES 1.0 at +1 EV"></td>
+    <td width="50%"><img src="docs/images/Beaver3D.png" width="480" height="270" alt="Beaver3D's best comparison render, displayed with ACES 1.0 at +1 EV"></td>
   </tr>
 </table>
 

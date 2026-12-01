@@ -254,7 +254,7 @@ pub(crate) fn render(
         [0., 0., -1.],
     ];
     let ambient = axes.map(|axis| {
-        assets.environment.as_ref().map_or([0.22; 3], |env| {
+        assets.environment.as_ref().map_or([0.; 3], |env| {
             env.diffuse(o.environment_local(axis), o.environment_rotation)
         })
     });

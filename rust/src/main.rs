@@ -483,7 +483,9 @@ impl BeaverApp {
                 * self.settings["rustCameraFilmScale"].as_f64().unwrap_or(1.) as f32,
             environment_axes: self.environment_axes(),
             environment_rotation: self.number("environmentRotation", 0.).to_radians(),
-            environment_background: self.environment_background(),
+            // Without an environment image the background colour shows instead.
+            environment_background: self.environment_background()
+                && self.assets.environment.is_some(),
             environment_reflections: self.settings["rustEnvironmentReflections"] != false,
             environment_tint: std::array::from_fn(|i| {
                 self.settings["sceneEnvironmentTint"][i]
@@ -887,6 +889,7 @@ impl eframe::App for BeaverApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
+        self.ensure_studio_lights();
         if !ctx.wants_keyboard_input() && self.model_drag.is_none() && self.selected_model.is_some()
         {
             for (key, tool) in [

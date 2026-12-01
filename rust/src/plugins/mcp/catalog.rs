@@ -297,7 +297,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         Look,
         Number(0., 2.),
         "1",
-        "Ambient response of toon shadows."
+        "Ambient response of toon shadows, lit by the environment image; no effect without one."
     ),
     entry!(
         "rustAdaptiveExposure",

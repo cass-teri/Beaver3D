@@ -849,32 +849,28 @@ impl TraceScene {
         None
     }
 
+    /// Environment radiance toward `d`. Without an environment image the
+    /// scene has no environment light.
     fn environment(&self, d: V3, options: &RenderOptions) -> V3 {
-        self.assets
-            .environment
-            .as_ref()
-            .map_or([options.ambient * 0.22; 3], |e| {
-                product(
-                    mul(
-                        e.radiance(
-                            options.environment_local(d),
-                            0.,
-                            options.environment_rotation,
-                        ),
-                        options.ambient,
+        self.assets.environment.as_ref().map_or([0.; 3], |e| {
+            product(
+                mul(
+                    e.radiance(
+                        options.environment_local(d),
+                        0.,
+                        options.environment_rotation,
                     ),
-                    options.environment_tint,
-                )
-            })
+                    options.ambient,
+                ),
+                options.environment_tint,
+            )
+        })
     }
-    fn environment_pdf(&self, d: V3, n: V3, o: &RenderOptions) -> f32 {
-        self.assets
-            .environment
-            .as_ref()
-            .map_or(dot(n, d).max(0.) / PI, |env| {
-                env.sampling
-                    .pdf(o.environment_local(d), o.environment_rotation)
-            })
+    fn environment_pdf(&self, d: V3, o: &RenderOptions) -> f32 {
+        self.assets.environment.as_ref().map_or(0., |env| {
+            env.sampling
+                .pdf(o.environment_local(d), o.environment_rotation)
+        })
     }
     fn visible(&self, p: V3, n: V3, d: V3, rng: &mut Rng) -> bool {
         self.shadow_hit(
@@ -1165,7 +1161,8 @@ impl TraceScene {
         let mut accents = [0.; 3];
         let mut adjusted_accents = [0.; 3];
         let mut light = [0.; 3];
-        if mask & ENVIRONMENT_LIGHT != 0 {
+        // Toon shadows take their ambient fill from the environment image.
+        if mask & ENVIRONMENT_LIGHT != 0 && self.assets.environment.is_some() {
             light = mul(
                 o.environment_tint,
                 o.ambient * o.shader.ramp()[0] * o.transport.toon_shadow_ambient,
@@ -1358,7 +1355,11 @@ impl TraceScene {
             add(ray.origin, mul(ray.direction, distance)),
             [0., 2. * self.ray_epsilon, 0.],
         );
-        let mut total = options.ambient.max(0.) * 0.25;
+        let mut total = if self.assets.environment.is_some() {
+            options.ambient.max(0.) * 0.25
+        } else {
+            0.
+        };
         let mut blocked = 0.;
         for (index, (direction, strength)) in options
             .directions()
@@ -1544,7 +1545,7 @@ impl TraceScene {
         // Refraction changes radiance by eta^-2, but that reversible change
         // must not prematurely terminate paths inside glass.
         let mut eta_scale = 1.;
-        let mut previous: Option<(f32, V3, V3)> = None;
+        let mut previous: Option<(f32, V3)> = None;
         let mut path_light_mask = None;
         let mut environment_weight = [1.; 3];
         let mut alpha = 1.;
@@ -1553,7 +1554,6 @@ impl TraceScene {
         let mut depth = 0;
         let mut wavelength = None;
         let mut volume_events = 0_u32;
-        let mut previous_volume = false;
         // Translucent shadows estimate the straight-through share of light
         // reached across smooth translucent surfaces at the last scattering
         // vertex; emission found by continuing the path through those
@@ -1600,20 +1600,17 @@ impl TraceScene {
                     radiance.total = film_color(mul(radiance.total, other));
                     return (radiance.sample(alpha), radiance.total);
                 }
-                if path_light_mask.unwrap_or(ALL_LIGHTS) & ENVIRONMENT_LIGHT == 0 {
+                if path_light_mask.unwrap_or(ALL_LIGHTS) & ENVIRONMENT_LIGHT == 0
+                    || self.assets.environment.is_none()
+                {
                     break;
                 }
                 let light = product(
                     light_at(self.environment(ray.direction, o)),
                     environment_weight,
                 );
-                let weight = previous.map_or(1., |(pdf, n, _)| {
-                    // Volume points do not light-sample a constant environment.
-                    if previous_volume && self.assets.environment.is_none() {
-                        1.
-                    } else {
-                        mis(pdf, self.environment_pdf(ray.direction, n, o))
-                    }
+                let weight = previous.map_or(1., |(pdf, _)| {
+                    mis(pdf, self.environment_pdf(ray.direction, o))
                 });
                 let complement = if caustic_chain {
                     0.
@@ -1714,8 +1711,7 @@ impl TraceScene {
                         ray.direction =
                             bsdf::phase_direction(incident, g, rng.next(), 2. * PI * rng.next());
                         let phase_pdf = henyey_greenstein(g, dot(incident, ray.direction));
-                        previous = Some((phase_pdf, ray.direction, position));
-                        previous_volume = true;
+                        previous = Some((phase_pdf, position));
                         chain_probability = 1.;
                         chain_crossed = false;
                         caustic_receiver = true;
@@ -1817,7 +1813,7 @@ impl TraceScene {
                 s.layers.base.diffuse_weight = 0.;
                 s.subsurface_weight = 0.;
             }
-            let emission_weight = previous.map_or(1., |(pdf, _, position)| {
+            let emission_weight = previous.map_or(1., |(pdf, position)| {
                 let delta = sub(s.position, position);
                 let area_pdf = self.emitters.area_pdf_from(hit.triangle, position);
                 let cosine = dot(s.geometric, mul(ray.direction, -1.)).abs();
@@ -2051,8 +2047,8 @@ impl TraceScene {
                         .sample(rng.next(), rng.next(), rng.next(), o.environment_rotation);
                 (o.environment_world(direction), pdf)
             } else {
-                let wi = cosine(s.normal, rng.next(), rng.next());
-                (wi, dot(s.normal, wi).max(0.) / PI)
+                // No environment light to sample.
+                ([0.; 3], 0.)
             };
             if mask & ENVIRONMENT_LIGHT != 0
                 && (!(primary && reflection) || dot(s.normal, wi) > 0.)
@@ -2197,7 +2193,6 @@ impl TraceScene {
                     caustic_chain = false;
                 }
             }
-            previous_volume = false;
             crossed_glass |= next.transmitted;
             if next.transmitted && !s.layers.thin {
                 eta_scale *= eta * eta;
@@ -2242,7 +2237,7 @@ impl TraceScene {
             previous = if next.delta {
                 None
             } else {
-                Some((next.pdf, s.normal, s.position))
+                Some((next.pdf, s.position))
             };
             ray = Ray {
                 origin: add(
@@ -3082,6 +3077,14 @@ mod tests {
     fn scene(doc: &Document) -> TraceScene {
         TraceScene::new(doc, SceneAssets::new(doc), &AtomicBool::new(false)).unwrap()
     }
+    /// A scene lit evenly from every direction by a uniform environment.
+    fn sky_scene(doc: &Document) -> TraceScene {
+        let mut assets = SceneAssets::new(doc);
+        assets.environment = Some(std::sync::Arc::new(crate::assets::Environment::uniform(
+            [0.22; 3],
+        )));
+        TraceScene::new(doc, assets, &AtomicBool::new(false)).unwrap()
+    }
     fn emitter_measure(scene: &TraceScene, samples: u32, pixels: &[(usize, usize)]) -> Vec<V3> {
         let camera = Camera {
             yaw: 0.,
@@ -3243,7 +3246,9 @@ mod tests {
         assert!(bands[3].1 > bands[1].1 && bands[1].1 > 0);
         o.key = 0.;
         o.ambient = 1.;
-        for (ambient, lit) in [(0., false), (1., true)] {
+        // Toon shadow ambient lights only a scene with an environment image.
+        let sky = sky_scene(&doc);
+        for (scene, ambient, lit) in [(&scene, 1., false), (&sky, 0., false), (&sky, 1., true)] {
             o.transport.toon_shadow_ambient = ambient;
             let frame = CameraFrame::new(&camera, &o, size);
             let trace = scene.trace(frame.ray(16.5, 16.5), &frame, &o, 1, &mut Rng::new(0, 0));
@@ -3690,7 +3695,7 @@ mod tests {
         for t in &mut doc.triangles[2..] {
             t.material = 1;
         }
-        let scene = scene(&doc);
+        let scene = sky_scene(&doc);
         let o = options();
         let frame = CameraFrame::new(&Camera::default(), &o, [32, 32]);
         let ray = Ray {
@@ -3718,7 +3723,7 @@ mod tests {
             "ao".into(),
         )
         .unwrap();
-        let scene = scene(&doc);
+        let scene = sky_scene(&doc);
         let ray = Ray {
             origin: [0.; 3],
             direction: [0., 0., -1.],
@@ -3929,7 +3934,7 @@ mod tests {
         options.rim = 0.;
         options.ambient = 1.;
         let render_center = |doc: &Document, options: &RenderOptions| {
-            let scene = scene(doc);
+            let scene = sky_scene(doc);
             let mut film = Film::new(24, 24);
             let camera = Camera {
                 yaw: 0.,
@@ -3947,6 +3952,28 @@ mod tests {
         assert_eq!(render_center(&doc, &options), Color32::BLACK);
         doc.materials[0]["inputs"]["base_metalness"] = json!({"value":[0.,0.,0.]});
         assert!(render_center(&doc, &options).r() > 10);
+    }
+
+    #[test]
+    fn unlit_scene_without_an_environment_image_is_black() {
+        let doc = Document::sphere();
+        let options = options();
+        assert_eq!([options.key, options.fill, options.rim], [0.; 3]);
+        assert_eq!(options.ambient, 1.);
+        let render_center = |scene: &TraceScene| {
+            let mut film = Film::new(24, 24);
+            let camera = Camera {
+                yaw: 0.,
+                pitch: 0.,
+                ..Default::default()
+            };
+            for _ in 0..4 {
+                assert!(film.add_sample(scene, &camera, &options, 2, &AtomicBool::new(false)));
+            }
+            film.image(&options).pixels[12 * 24 + 12]
+        };
+        assert_eq!(render_center(&scene(&doc)), Color32::BLACK);
+        assert!(render_center(&sky_scene(&doc)).r() > 10);
     }
 
     #[test]

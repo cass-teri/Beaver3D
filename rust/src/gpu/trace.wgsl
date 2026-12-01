@@ -443,19 +443,20 @@ fn environment_local(direction:vec3f)->vec3f {
 fn environment_world(direction:vec3f)->vec3f {
     return params.environment_axes[0].xyz*direction.x+params.environment_axes[1].xyz*direction.y+params.environment_axes[2].xyz*direction.z;
 }
+// Without an environment image the scene has no environment light.
 fn environment(d:vec3f)->vec3f {
-    if params.scene.w==0u {return vec3f(params.light.z*0.22);}
+    if params.scene.w==0u {return vec3f(0.0);}
     let direction=unit(environment_local(d));let uv=vec2f((atan2(direction.z,direction.x)+params.environment.x)/TAU+0.5,acos(clamp(direction.y,-1.0,1.0))/PI);
     return bilinear(params.scene.z,params.environment_size.xy,uv,false,params.scene.w>>11u).rgb*params.light.z*params.environment.yzw;
 }
 struct EnvironmentSample {direction:vec3f,pdf:f32}
-fn environment_pdf(d:vec3f,n:vec3f)->f32 {
-    if params.scene.w==0u {return max(dot(n,d),0.0)/PI;}
+fn environment_pdf(d:vec3f)->f32 {
+    if params.scene.w==0u {return 0.0;}
     let direction=unit(environment_local(d));let u=fract((atan2(direction.z,direction.x)+params.environment.x)/TAU+0.5);let v=acos(clamp(direction.y,-1.0,1.0))/PI;
     let size=vec2u(params.environment_size.w&65535u,params.environment_size.w>>16u);let x=min(u32(u*f32(size.x)),size.x-1u);let y=min(u32(v*f32(size.y)),size.y-1u);return environment_cdf[y*size.x+x].pdf;
 }
-fn sample_environment(n:vec3f,rng:ptr<function,u32>)->EnvironmentSample {
-    if params.scene.w==0u {let u=random(rng);let v=random(rng);let direction=cosine(n,u,v);return EnvironmentSample(direction,max(dot(n,direction),0.0)/PI);}
+fn sample_environment(rng:ptr<function,u32>)->EnvironmentSample {
+    if params.scene.w==0u {return EnvironmentSample(vec3f(0.0),0.0);}
     let size=vec2u(params.environment_size.w&65535u,params.environment_size.w>>16u);let choose=random(rng);var low=0u;var high=size.x*size.y;
     while low<high {let middle=(low+high)/2u;if environment_cdf[middle].cdf<=choose {low=middle+1u;}else{high=middle;}}
     let index=min(low,size.x*size.y-1u);let x=index%size.x;let y=index/size.x;let u=random(rng);let v=random(rng);
@@ -905,9 +906,7 @@ fn direct_light(volume:bool,position:vec3f,s:Surface,wo:vec3f,eta:f32,g:f32,refl
             // Emission is shaded below, once the shadow ray reaches the emitter.
             light=vec3f(1.0);
         } else {
-            // Media do not light-sample a constant environment.
-            if volume && params.scene.w==0u {continue;}
-            let sample=sample_environment(s.normal,rng);
+            let sample=sample_environment(rng);
             if sample.pdf<=0.0 {continue;}
             wi=sample.direction;pdf=sample.pdf;light=environment(wi);
         }
@@ -1047,7 +1046,8 @@ struct PaintedLighting { beauty: vec3f, adjustment: vec3f }
 fn stylized_surface(s: Surface, eye: vec3f, uv: vec2f, paint: vec3f, rng: ptr<function, u32>) -> PaintedLighting {
     var accents = vec3f(0.0);
     var adjusted_accents = vec3f(0.0);
-    var light = params.environment.yzw * (params.light.z * params.shader_ramp.x * params.toon_shadow_ambient);
+    // Toon shadows take their ambient fill from the environment image.
+    var light = select(vec3f(0.0), params.environment.yzw * (params.light.z * params.shader_ramp.x * params.toon_shadow_ambient), params.scene.w != 0u);
     let other = params.paint_weights[1].w;
     var adjusted_light = light * (params.paint_weights[0].w - other);
     let directions = array(params.key_direction.xyz, params.fill_direction.xyz, params.rim_direction.xyz);
@@ -1286,9 +1286,9 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
     var photon_depth = 0u;
     var photon_chain = false;
     var photon_fraction = vec3f(0.0);
-   var throughput=vec3f(1.0);var eta_scale=1.0;var previous_pdf=0.0;var previous_normal=vec3f(0.0);var previous_position=vec3f(0.0);var previous_delta=true;var media:array<vec4f,8>;var media_scattering:array<vec4f,8>;var medium_count=0u;
+   var throughput=vec3f(1.0);var eta_scale=1.0;var previous_pdf=0.0;var previous_position=vec3f(0.0);var previous_delta=true;var media:array<vec4f,8>;var media_scattering:array<vec4f,8>;var medium_count=0u;
     // Media scattering events do not use the surface bounce budget.
-    var volume_events=0u;var previous_volume=false;
+    var volume_events=0u;
     // Straight-through share of the light reached across translucent surfaces
     // already estimated by the last light-sampling vertex (none for the camera).
     var chain_probability=0.0;var chain_crossed=false;
@@ -1303,7 +1303,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         if depth==1u && !continued {direct=radiance;direct_adjustment=adjustment;continued=true;}
         var h=primary_hit;if depth>0u {h=scatter_hit(ray,rng);}
         if h.index==MISS {
-            var weight=1.0;if depth>0u && !previous_delta && !(previous_volume && params.scene.w==0u) {weight=mis(previous_pdf,environment_pdf(ray.direction,previous_normal));}
+            var weight=1.0;if depth>0u && !previous_delta {weight=mis(previous_pdf,environment_pdf(ray.direction));}
             if chain_crossed {weight*=1.0-chain_probability;}
             if caustic_chain {weight=0.0;}
             contribute(&radiance,throughput*environment(ray.direction)*environment_weight*weight,crossed_glass);
@@ -1435,7 +1435,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
             let incident=ray.direction;
             ray=Ray(scatter_position,phase_direction(incident,scatter_g,u,angle));
             previous_pdf=henyey_greenstein(scatter_g,dot(incident,ray.direction));
-            previous_delta=false;previous_volume=true;previous_position=scatter_position;previous_normal=ray.direction;
+            previous_delta=false;previous_position=scatter_position;
             chain_probability=1.0;chain_crossed=false;
             caustic_receiver=true;caustic_chain=false;
             environment_weight=vec3f(1.0);
@@ -1474,7 +1474,6 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
             if refracted || specular_event {caustic_chain=caustic_receiver;}
             else {caustic_receiver=origin_weight>=1.0;caustic_chain=false;}
         }
-        previous_volume=false;
         crossed_glass=crossed_glass || next.transmitted==1u;
         if next.transmitted==1u && s.thin==0u {
             eta_scale*=eta*eta;
@@ -1495,7 +1494,7 @@ fn trace(initial:Ray,primary_hit:Hit,rng:ptr<function,u32>)->FilmPixel {
         }
         throughput*=next.weight;if !all(abs(throughput)<vec3f(1e30)){break;}
         if depth>=3u && params.transport.x>0.0 {let peak=clamp(max(throughput.x,max(throughput.y,throughput.z))*eta_scale,0.0,1.0);let survival=clamp(pow(peak,params.transport.x),0.05,0.95);if random(rng)>survival{break;}throughput/=survival;}
-        previous_delta=next.delta==1u;previous_pdf=next.pdf;previous_normal=s.normal;previous_position=s.position;ray=Ray(s.position+s.geometric*select(-params.transport.w,params.transport.w,next.transmitted==0u),next.direction);
+        previous_delta=next.delta==1u;previous_pdf=next.pdf;previous_position=s.position;ray=Ray(s.position+s.geometric*select(-params.transport.w,params.transport.w,next.transmitted==0u),next.direction);
         depth++;
     }
     if !continued {direct=radiance;direct_adjustment=adjustment;}
@@ -1529,7 +1528,7 @@ fn ground_shadow(ray: Ray, rng: ptr<function, u32>) -> f32 {
     let origin = ray.origin + ray.direction * distance + vec3f(0.0, 2.0 * params.transport.w, 0.0);
     let directions = array(params.key_direction.xyz, params.fill_direction.xyz, params.rim_direction.xyz);
     let strengths = array(params.light.x, params.light.y, params.rim_direction.w);
-    var total = max(0.0, params.light.z) * 0.25;
+    var total = select(0.0, max(0.0, params.light.z) * 0.25, params.scene.w != 0u);
     var blocked = 0.0;
     for (var i = 0u; i < 3u; i++) {
         let wi = studio_direction(directions[i], select(0.0, params.key_direction.w, i == 0u && strengths[i] > 0.0), rng);

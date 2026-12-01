@@ -1,12 +1,21 @@
 """Convert Painter's triangulated OBJ and explicit texture manifest to USD."""
 import json
+import time
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 
 def progress(directory, message):
+    # Beaver polls this file, and Windows refuses to replace a file another
+    # process (Beaver, an antivirus scan) has open. Progress is advisory:
+    # retry briefly, then skip this update rather than fail the conversion.
     temporary = directory / 'PainterProgress.next'
-    temporary.write_text(json.dumps({'message': message}))
-    temporary.replace(directory / 'PainterProgress.json')
+    for _ in range(40):
+        try:
+            temporary.write_text(json.dumps({'message': message}))
+            temporary.replace(directory / 'PainterProgress.json')
+            return
+        except PermissionError:
+            time.sleep(.025)
 
 
 def read_obj(path):
