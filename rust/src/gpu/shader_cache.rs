@@ -408,8 +408,14 @@ fn compile(source: &str, arguments: &[&str]) -> Result<Vec<u8>, String> {
         blob.ok_or_else(|| "DXC produced no output".into())
     };
     let bytes = |blob: &Dxc::IDxcBlob| unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-            .to_vec()
+        let (pointer, size) = (blob.GetBufferPointer(), blob.GetBufferSize());
+        // A clean compile's error blob is empty with a null buffer, which
+        // from_raw_parts forbids even for zero bytes.
+        if pointer.is_null() || size == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(pointer.cast::<u8>(), size).to_vec()
+        }
     };
     let errors = bytes(&output(Dxc::DXC_OUT_ERRORS)?);
     let status = unsafe { result.GetStatus() }.map_err(|error| error.to_string())?;

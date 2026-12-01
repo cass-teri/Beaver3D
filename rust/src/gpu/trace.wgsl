@@ -443,11 +443,21 @@ fn environment_local(direction:vec3f)->vec3f {
 fn environment_world(direction:vec3f)->vec3f {
     return params.environment_axes[0].xyz*direction.x+params.environment_axes[1].xyz*direction.y+params.environment_axes[2].xyz*direction.z;
 }
+// The environment is stored as 32-bit float RGBA, since an HDRI's sun can exceed
+// half-float range. Material maps never are, so this fetch stays out of
+// pixel_at, which DXC inlines at every texture sample.
+fn environment_texel(p:vec2i)->vec3f {
+    let size=params.environment_size.xy;let w=i32(size.x);let x=u32(((p.x%w)+w)%w);let y=u32(clamp(p.y,0,i32(size.y)-1));
+    let base=params.scene.z+4u*(y*size.x+x);
+    return bitcast<vec3f>(vec3u(image_word(base),image_word(base+1u),image_word(base+2u)));
+}
 // Without an environment image the scene has no environment light.
 fn environment(d:vec3f)->vec3f {
     if params.scene.w==0u {return vec3f(0.0);}
     let direction=unit(environment_local(d));let uv=vec2f((atan2(direction.z,direction.x)+params.environment.x)/TAU+0.5,acos(clamp(direction.y,-1.0,1.0))/PI);
-    return bilinear(params.scene.z,params.environment_size.xy,uv,false,params.scene.w>>11u).rgb*params.light.z*params.environment.yzw;
+    let p=vec2f(fract(uv.x),clamp(uv.y,0.0,1.0))*vec2f(params.environment_size.xy)-0.5;let f=fract(p);let q=vec2i(floor(p));
+    let texel=mix(mix(environment_texel(q),environment_texel(q+vec2i(1,0)),f.x),mix(environment_texel(q+vec2i(0,1)),environment_texel(q+vec2i(1,1)),f.x),f.y);
+    return texel*params.light.z*params.environment.yzw;
 }
 struct EnvironmentSample {direction:vec3f,pdf:f32}
 fn environment_pdf(d:vec3f)->f32 {

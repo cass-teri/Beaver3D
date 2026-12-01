@@ -709,7 +709,14 @@ impl<'a> PackedScene<'a> {
         });
         let image_formats: Vec<_> = images
             .iter()
-            .map(|image| textures::Format::for_image(image))
+            .enumerate()
+            .map(|(index, image)| {
+                if environment[3] > 0 && index == environment[0] as usize {
+                    textures::Format::Float
+                } else {
+                    textures::Format::for_image(image)
+                }
+            })
             .collect();
         // Offsets and paging address u32 words. Account for each image's actual
         // format before deciding whether imported textures need downscaling.
@@ -2643,7 +2650,10 @@ mod tests {
         .unwrap();
         assert_eq!(packed.triangles[0].uv0[2..], [0.25, 0.75]);
         assert_eq!((packed.materials[0].maps[0].info[3] >> 8) & 1, 1);
-        assert_eq!(packed.environment[3], 1);
+        assert_eq!(
+            packed.environment[3],
+            1 | (textures::Format::Float as u32) << 11
+        );
         assert!(packed.environment[0] > 0);
         assert!(packed.materials[0].maps[0].info[1] > 0);
         assert_eq!(packed.materials[0].maps[1].info[1], 0);

@@ -613,6 +613,39 @@ fn native_environment_visibility() {
 
 #[test]
 #[ignore = "Requires a native compute GPU"]
+fn native_environment_sun_beyond_half_range_matches_cpu() {
+    // Half-float storage capped this sun at 65504, a third of its radiance.
+    let context = device(wgpu::Limits::default());
+    let mut req = request(Document::sphere());
+    let mut sky = image::Rgb32FImage::from_pixel(64, 32, image::Rgb([0.01; 3]));
+    // Behind the camera, just above the horizon.
+    sky.put_pixel(48, 15, image::Rgb([200_000.; 3]));
+    req.assets.environment = Some(Arc::new(crate::assets::Environment::linear(sky)));
+    req.options.ambient = 0.001;
+    req.samples = 16;
+    let center = |image: &ColorImage| {
+        (12..20)
+            .flat_map(|y| (12..20).map(move |x| y * 32 + x))
+            .map(|i| f32::from(image.pixels[i].r()))
+            .sum::<f32>()
+            / 64.
+    };
+    let reference = center(&cpu(&req));
+    let rendered = center(
+        &context
+            .render(&req, &AtomicBool::new(false), |_, _| {})
+            .unwrap()
+            .unwrap(),
+    );
+    assert!(reference > 60., "CPU {reference}");
+    assert!(
+        (reference - rendered).abs() < 8.,
+        "CPU {reference}, GPU {rendered}"
+    );
+}
+
+#[test]
+#[ignore = "Requires a native compute GPU"]
 fn native_photon_caustics_gather_on_enabled_materials() {
     let context = device(wgpu::Limits::default());
     let mut req = request(caustics::test_document());

@@ -14,6 +14,10 @@ pub(super) enum Format {
     Srgb = 2,
     Gray = 3,
     SrgbGray = 4,
+    /// 32-bit float RGBA, for the environment only: an HDRI's sun can exceed
+    /// the half-float maximum of 65504. The shader reads it in
+    /// `environment_texel`, not `pixel_at`.
+    Float = 5,
 }
 
 impl Format {
@@ -34,6 +38,7 @@ impl Format {
 
     pub(super) fn words(self, texels: usize) -> usize {
         match self {
+            Self::Float => texels * 4,
             Self::Half => texels * 2,
             Self::Rgba | Self::Srgb => texels,
             Self::Gray | Self::SrgbGray => texels.div_ceil(4),
@@ -43,6 +48,13 @@ impl Format {
     /// Range is in words, including the zero-padded tail of grayscale images.
     pub(super) fn pack(self, image: &ImageMap, range: Range<usize>) -> Vec<u32> {
         match self {
+            Self::Float => range
+                .map(|word| {
+                    let value = image.texel(word / 4)[word % 4];
+                    let value = if value.is_finite() { value.max(0.) } else { 0. };
+                    value.to_bits()
+                })
+                .collect(),
             Self::Half => range
                 .map(|word| {
                     let p = image.texel(word / 2);
@@ -94,6 +106,19 @@ pub(super) fn decode_table() -> impl Iterator<Item = [f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_storage_keeps_values_beyond_half_range() {
+        let image = ImageMap {
+            width: 1,
+            height: 1,
+            pixels: vec![[200_000., 0.5, f32::NAN, -1.]],
+            compact: None,
+        };
+        let packed = Format::Float.pack(&image, 0..Format::Float.words(1));
+        let values: Vec<_> = packed.into_iter().map(f32::from_bits).collect();
+        assert_eq!(values, [200_000., 0.5, 0., 0.]);
+    }
 
     #[test]
     fn compact_decode_matches_previous_half_storage_for_every_byte() {

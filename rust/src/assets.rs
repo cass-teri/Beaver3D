@@ -308,7 +308,17 @@ impl ImageMap {
 
     fn from_image(image: DynamicImage, srgb: bool, max_size: u32) -> Self {
         let image = if image.width() > max_size || image.height() > max_size {
-            image.resize(max_size, max_size, image::imageops::FilterType::Triangle)
+            match &image {
+                // The image crate clamps resized float channels to 0..1, which
+                // would remove an HDRI's sun.
+                DynamicImage::ImageRgb32F(buffer) => {
+                    shrink_float(buffer.as_raw(), 3, buffer.dimensions(), max_size)
+                }
+                DynamicImage::ImageRgba32F(buffer) => {
+                    shrink_float(buffer.as_raw(), 4, buffer.dimensions(), max_size)
+                }
+                _ => image.resize(max_size, max_size, image::imageops::FilterType::Triangle),
+            }
         } else {
             image
         };
@@ -428,6 +438,90 @@ impl ImageMap {
             compact: None,
         }
     }
+}
+
+/// Fit float texels with `channels` per texel within `max_size`, keeping the
+/// aspect ratio as `DynamicImage::resize` does, without clamping to 0..1.
+fn shrink_float(raw: &[f32], channels: usize, size: (u32, u32), max_size: u32) -> DynamicImage {
+    let [width, height] = [size.0, size.1].map(|edge| edge as usize);
+    let ratio = f64::from(max_size) / width.max(height) as f64;
+    let size = [width, height].map(|edge| ((edge as f64 * ratio).round() as usize).max(1));
+    let pixels = tent_resample(
+        [width, height],
+        |i| {
+            std::array::from_fn(|c| {
+                let value = if c < channels {
+                    raw[i * channels + c]
+                } else {
+                    1.
+                };
+                if value.is_finite() { value.max(0.) } else { 0. }
+            })
+        },
+        size,
+    );
+    DynamicImage::ImageRgba32F(
+        image::ImageBuffer::from_raw(size[0] as u32, size[1] as u32, pixels.concat()).unwrap(),
+    )
+}
+
+/// Resample float texels with a tent filter, as `FilterType::Triangle` does,
+/// but without its clamp. Rows are filtered first, so the only intermediate is
+/// the source width by the new height.
+fn tent_resample(
+    [width, height]: [usize; 2],
+    texel: impl Fn(usize) -> [f32; 4],
+    [new_width, new_height]: [usize; 2],
+) -> Vec<[f32; 4]> {
+    let mut rows = vec![[0.; 4]; width * new_height];
+    for (y, (start, weights)) in tent_weights(height, new_height).into_iter().enumerate() {
+        let row = &mut rows[y * width..][..width];
+        for (k, weight) in weights.into_iter().enumerate() {
+            let source = (start + k) * width;
+            for (x, sum) in row.iter_mut().enumerate() {
+                let p = texel(source + x);
+                for c in 0..4 {
+                    sum[c] += p[c] * weight;
+                }
+            }
+        }
+    }
+    let columns = tent_weights(width, new_width);
+    (0..new_width * new_height)
+        .map(|i| {
+            let (start, weights) = &columns[i % new_width];
+            let row = &rows[i / new_width * width + start..];
+            let mut sum = [0.; 4];
+            for (p, weight) in row.iter().zip(weights) {
+                for c in 0..4 {
+                    sum[c] += p[c] * weight;
+                }
+            }
+            sum
+        })
+        .collect()
+}
+
+/// First source texel and normalized tent weights for each of `to` texels
+/// resampled from `from`, matching the image crate's triangle filter.
+fn tent_weights(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
+    let ratio = from as f32 / to as f32;
+    let support = ratio.max(1.);
+    (0..to)
+        .map(|i| {
+            let center = (i as f32 + 0.5) * ratio;
+            let start = ((center - support).floor().max(0.) as usize).min(from - 1);
+            let end = ((center + support).ceil() as usize).clamp(start + 1, from);
+            let mut weights: Vec<f32> = (start..end)
+                .map(|j| (1. - ((j as f32 + 0.5 - center) / support).abs()).max(0.))
+                .collect();
+            let sum: f32 = weights.iter().sum();
+            for weight in &mut weights {
+                *weight /= sum;
+            }
+            (start, weights)
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -562,11 +656,12 @@ impl Environment {
     /// A sky of constant linear `radiance` in every direction.
     #[cfg(test)]
     pub(crate) fn uniform(radiance: V3) -> Self {
-        Self::from_image(DynamicImage::ImageRgb32F(image::ImageBuffer::from_pixel(
-            8,
-            4,
-            image::Rgb(radiance),
-        )))
+        Self::linear(image::ImageBuffer::from_pixel(8, 4, image::Rgb(radiance)))
+    }
+    /// A sky from a linear lat-long image.
+    #[cfg(test)]
+    pub(crate) fn linear(image: image::Rgb32FImage) -> Self {
+        Self::from_image(DynamicImage::ImageRgb32F(image))
     }
     fn from_image(image: DynamicImage) -> Self {
         let linear = matches!(
@@ -574,50 +669,59 @@ impl Environment {
             DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)
         );
         let base = ImageMap::from_image(image, !linear, 2048);
-        let mut irradiance = ImageMap {
-            width: 32,
-            height: 16,
-            pixels: vec![[0.; 4]; 512],
-            compact: None,
-        };
-        // Cosine-weighted hemisphere integration: result is irradiance / pi.
-        for y in 0..16 {
-            for x in 0..32 {
-                let n = direction([(x as f32 + 0.5) / 32., (y as f32 + 0.5) / 16.]);
-                let tangent = unit(cross(
-                    if n[1].abs() < 0.99 {
-                        [0., 1., 0.]
-                    } else {
-                        [1., 0., 0.]
-                    },
-                    n,
-                ));
-                let bitangent = cross(n, tangent);
-                let mut sum = [0.; 4];
-                for i in 0..64u32 {
-                    let u = (i as f32 + 0.5) / 64.;
-                    let v = i.reverse_bits() as f32 / 4294967296.;
-                    let phi = v * std::f32::consts::TAU;
-                    let d = add(
-                        add(
-                            mul(tangent, u.sqrt() * phi.cos()),
-                            mul(bitangent, u.sqrt() * phi.sin()),
-                        ),
-                        mul(n, (1. - u).sqrt()),
-                    );
-                    let p = base.sample(spherical(d, 0.), false);
-                    for c in 0..3 {
-                        sum[c] += p[c] / 64.;
-                    }
-                }
-                sum[3] = 1.;
-                irradiance.pixels[y * 32 + x] = sum;
-            }
-        }
         let mut levels = vec![base];
         while levels.last().unwrap().width > 1 || levels.last().unwrap().height > 1 {
             levels.push(levels.last().unwrap().downsample());
         }
+        // Cosine-weighted integral over a 64 x 32 grid of directions, each lit by
+        // the first mip level that fits the grid: result is irradiance / pi. Mip
+        // levels average texels, so a sun much smaller than a grid cell keeps its
+        // power, which point samples of the full image would usually miss.
+        let [grid_width, grid_height] = [64, 32];
+        let level = levels
+            .iter()
+            .find(|level| level.width <= grid_width && level.height <= grid_height)
+            .unwrap();
+        let cells: Vec<(V3, V3, f32)> = (0..grid_width * grid_height)
+            .map(|i| {
+                let (x, y) = (i % grid_width, i / grid_width);
+                let uv = [
+                    (x as f32 + 0.5) / grid_width as f32,
+                    (y as f32 + 0.5) / grid_height as f32,
+                ];
+                let row = |y: usize| (std::f32::consts::PI * y as f32 / grid_height as f32).cos();
+                let area = std::f32::consts::TAU / grid_width as f32 * (row(y) - row(y + 1));
+                let p = level.texel(
+                    (uv[1] * level.height as f32) as usize * level.width
+                        + (uv[0] * level.width as f32) as usize,
+                );
+                (direction(uv), [p[0] * area, p[1] * area, p[2] * area], area)
+            })
+            .collect();
+        let irradiance = ImageMap {
+            width: 32,
+            height: 16,
+            pixels: (0..512)
+                .map(|i| {
+                    let n =
+                        direction([((i % 32) as f32 + 0.5) / 32., ((i / 32) as f32 + 0.5) / 16.]);
+                    let mut sum = [0.; 3];
+                    let mut weight = 0.;
+                    for (d, power, area) in &cells {
+                        let cosine = dot(n, *d);
+                        if cosine > 0. {
+                            sum = add(sum, mul(*power, cosine));
+                            weight += area * cosine;
+                        }
+                    }
+                    // Dividing by the grid's own cosine integral, about pi,
+                    // keeps a uniform sky's radiance exact.
+                    let [r, g, b] = mul(sum, 1. / weight);
+                    [r, g, b, 1.]
+                })
+                .collect(),
+            compact: None,
+        };
         let sampling = crate::environment_sampling::Distribution::new(&levels[0]);
         Self {
             sampling,
@@ -968,6 +1072,43 @@ mod tests {
         let env = Environment::decode(data).unwrap();
         assert!((env.radiance([1., 0., 0.], 0., 0.)[0] - 4.).abs() < 1e-5);
         assert!((env.diffuse([0., 1., 0.], 1.)[0] - 4.).abs() < 1e-5);
+    }
+    #[test]
+    fn shrinking_an_hdri_keeps_its_sun() {
+        // The image crate clamps resized float channels to 0..1, which left a
+        // 4K HDRI a fifth of its light.
+        let mut image = image::Rgb32FImage::from_pixel(4096, 8, image::Rgb([0.1; 3]));
+        for (x, y) in [(2000, 3), (2001, 3), (2000, 4), (2001, 4)] {
+            image.put_pixel(x, y, image::Rgb([1000.; 3]));
+        }
+        let map = ImageMap::from_image(DynamicImage::ImageRgb32F(image), false, 2048);
+        assert_eq!([map.width, map.height], [2048, 4]);
+        let mean = map.pixels.iter().map(|p| p[0]).sum::<f32>() / map.pixels.len() as f32;
+        let expected = (0.1 * (4096. * 8. - 4.) + 4000.) / (4096. * 8.);
+        assert!(
+            (mean - expected).abs() < expected * 0.01,
+            "{mean} {expected}"
+        );
+        assert!(map.pixels.iter().all(|p| p[3] == 1.));
+    }
+    #[test]
+    fn environment_diffuse_lights_toward_a_small_sun() {
+        // Sixty-four point samples per direction usually missed a one-texel sun.
+        let mut image = image::Rgb32FImage::from_pixel(256, 128, image::Rgb([0.1; 3]));
+        let [x, y] = [40, 60];
+        image.put_pixel(x, y, image::Rgb([10_000.; 3]));
+        let env = Environment::linear(image);
+        let sun = direction([(x as f32 + 0.5) / 256., (y as f32 + 0.5) / 128.]);
+        let row = |y: usize| (std::f32::consts::PI * y as f32 / 128.).cos();
+        let solid_angle = std::f32::consts::TAU / 256. * (row(y as usize) - row(y as usize + 1));
+        let expected = 0.1 + 10_000. * solid_angle / std::f32::consts::PI;
+        let toward = env.diffuse(sun, 0.)[0];
+        assert!(
+            (toward - expected).abs() < expected * 0.05,
+            "{toward} {expected}"
+        );
+        let away = env.diffuse(mul(sun, -1.), 0.)[0];
+        assert!((away - 0.1).abs() < 0.01, "{away}");
     }
     #[test]
     fn environment_rotation_and_roughness_use_linear_radiance() {
