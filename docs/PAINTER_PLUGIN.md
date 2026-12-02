@@ -19,11 +19,18 @@ add `--python "C:/path/to/python.exe"` (it must have `pxr` installed). It copies
 the plugin and helpers; it does not copy project files, licensed resources or
 Painter's implementation. Run the installer again after updating the bridge.
 
-For manual ZIP installation, extract both `beaver3d.py` and the entire
-`beaver3d_support` folder directly into `python/plugins`. Copying just
-`beaver3d.py` causes `ModuleNotFoundError: No module named 'beaver3d_support'`.
-Rerun the installer above to repair an incomplete installation, then restart
-Painter and enable **Python → beaver3d**.
+The plugin is a single `beaver3d` folder in `python/plugins`, holding the entry
+point (`__init__.py`), its helper modules and `config.json`. Painter lists every
+module or folder in `python/plugins` as a plugin, so nothing else is installed
+there. For manual ZIP installation, extract the whole `beaver3d` folder directly
+into `python/plugins`.
+
+Earlier versions installed `beaver3d.py` beside a `beaver3d_support` folder.
+Painter listed that helper folder as a second plugin, and enabling it failed
+with `AttributeError: module 'beaver3d_support' has no attribute 'start_plugin'`.
+The installer removes both. If you install manually, delete them yourself.
+Rerun the installer to repair any incomplete installation, then restart Painter
+and enable **Python → beaver3d**.
 
 Enable **Python → beaver3d** in Painter and **Plugins → MCP Server** in
 Beaver3D. The plugin supports PySide6 and PySide2. Current Painter with the

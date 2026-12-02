@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import pathlib
+import pkgutil
 import socket
 import subprocess
 import sys
@@ -79,44 +80,68 @@ class LinkTests(unittest.TestCase):
 
 
 def load_plugin():
-    support = types.ModuleType('beaver3d_support')
-    support.painter_context = painter_context
-    support.painter_link = painter_link
-    path = pathlib.Path(__file__).parents[1] / 'painter_plugin/beaver3d.py'
-    spec = importlib.util.spec_from_file_location('test_beaver3d_plugin', path)
+    path = pathlib.Path(__file__).parents[1] / 'painter_plugin/beaver3d/__init__.py'
+    spec = importlib.util.spec_from_file_location('test_beaver3d_plugin', path, submodule_search_locations=[])
     module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {'beaver3d_support': support}):
+    # The package's relative imports resolve to these attributes instead of installed copies.
+    module.painter_context = painter_context
+    module.painter_link = painter_link
+    with patch.dict(sys.modules, {spec.name: module}):
         spec.loader.exec_module(module)
     return module
+
+
+def painter_plugin_names(plugins):
+    """The names Painter's plugin menu lists: every module or package in python/plugins."""
+    return sorted(name for _, name, _ in pkgutil.iter_modules([str(plugins)]))
 
 
 class PluginTests(unittest.TestCase):
     def test_installer_produces_a_complete_self_contained_plugin_package(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp)
-            plugin = setup_painter_plugin.install(directory / 'plugins', sys.executable)
-            self.assertTrue(plugin.is_file())
-            support = plugin.with_name('beaver3d_support')
-            config = json.loads((support / 'config.json').read_text(encoding='utf-8'))
+            package = setup_painter_plugin.install(directory / 'plugins', sys.executable)
+            self.assertTrue((package / '__init__.py').is_file())
+            config = json.loads((package / 'config.json').read_text(encoding='utf-8'))
             self.assertEqual(pathlib.Path(config['python']), pathlib.Path(sys.executable).resolve())
-            for filename in ('painter_link.py', 'painter_context.py', 'painter_export.py', 'painter_usd.py'):
-                self.assertTrue((support / filename).is_file())
+            for filename in setup_painter_plugin.HELPERS:
+                self.assertTrue((package / filename).is_file())
+            self.assertEqual(painter_plugin_names(directory / 'plugins'), ['beaver3d'])
             self.assertEqual(list(directory.rglob('*.spp')), [])
             # Import the installed copy without this checkout or mocked helpers.
             subprocess.run([sys.executable, '-I', '-B', '-c',
                             'import sys; sys.path.insert(0, sys.argv[1]); '
                             'import beaver3d; '
                             'assert callable(beaver3d.start_plugin); '
-                            'assert callable(beaver3d.painter_link.Server)',
-                            str(plugin.parent)], check=True, capture_output=True, text=True)
+                            'assert callable(beaver3d.close_plugin); '
+                            'assert callable(beaver3d.painter_link.Server); '
+                            'beaver3d.reload_plugin()',
+                            str(package.parent)], check=True, capture_output=True, text=True)
+
+    def test_installer_replaces_the_separate_helper_package_painter_listed_as_a_plugin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugins = pathlib.Path(temp) / 'plugins'
+            support = plugins / 'beaver3d_support'
+            support.mkdir(parents=True)
+            for filename in setup_painter_plugin.HELPERS + ('__init__.py', 'config.json'):
+                (support / filename).write_text('', encoding='utf-8')
+            (plugins / 'beaver3d.py').write_text('from beaver3d_support import painter_link\n', encoding='utf-8')
+            (plugins / 'other_plugin.py').write_text('', encoding='utf-8')
+            self.assertEqual(painter_plugin_names(plugins), ['beaver3d', 'beaver3d_support', 'other_plugin'])
+            setup_painter_plugin.install(plugins, sys.executable)
+            self.assertEqual(painter_plugin_names(plugins), ['beaver3d', 'other_plugin'])
+            self.assertTrue((plugins / 'beaver3d' / '__init__.py').is_file())
+            self.assertFalse((plugins / 'beaver3d.py').exists())
 
     def test_failed_helper_copy_does_not_publish_a_broken_entry_point(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp) / 'plugins'
+            setup_painter_plugin.install(directory, sys.executable)
             with patch.object(setup_painter_plugin.shutil, 'copy2', side_effect=PermissionError('blocked')):
                 with self.assertRaises(PermissionError):
                     setup_painter_plugin.install(directory, sys.executable)
-            self.assertFalse((directory / 'beaver3d.py').exists())
+            self.assertFalse((directory / 'beaver3d' / '__init__.py').exists())
+            self.assertEqual(painter_plugin_names(directory), [])
 
     def setUp(self):
         from test_painter_send import FakePainter, FakeTextureSet

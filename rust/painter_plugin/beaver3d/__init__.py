@@ -1,4 +1,9 @@
-"""Beaver3D link: Painter Python plugin. Installed by setup_painter_plugin.py."""
+"""Beaver3D link: Painter Python plugin. Installed by setup_painter_plugin.py.
+
+The plugin is one package so Painter lists only `beaver3d`: Painter treats every
+module in python/plugins as a plugin, including helper packages.
+"""
+import importlib
 import json
 import os
 import pathlib
@@ -9,9 +14,10 @@ import subprocess
 import tempfile
 import threading
 
-from beaver3d_support import painter_context, painter_link
+from . import painter_context, painter_link
 
-_support = pathlib.Path(__file__).with_name('beaver3d_support')
+# The helper modules and config.json are installed beside this file.
+_support = pathlib.Path(__file__).parent
 _server = None
 _timer = None
 _actions = []
@@ -187,3 +193,9 @@ def close_plugin():
     for action in _actions:
         ui.delete_ui_element(action)
     _actions.clear()
+
+
+def reload_plugin():
+    # Painter reloads only this module; reload the helpers so a reinstall takes effect.
+    importlib.reload(painter_link)
+    importlib.reload(painter_context)
