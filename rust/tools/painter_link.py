@@ -32,16 +32,32 @@ def discovery_path():
                                        settings_directory() / 'painter-plugin.json'))
 
 
-def request(operation, arguments=None, timeout=600, discovery=None):
+class NotRunning(ConnectionError):
+    """No plugin is listening on the advertised port: Painter is closed or the plugin is off."""
+
+
+def _discover(discovery=None):
     info = json.loads(pathlib.Path(discovery or discovery_path()).read_text(encoding='utf-8'))
     if info.get('version') != VERSION:
         raise RuntimeError('Incompatible Beaver3D Painter plugin; reinstall the plugin.')
+    return info
+
+
+def _exchange(info, operation, arguments, timeout, connect_timeout):
     packet = json.dumps({'version': VERSION, 'token': info['token'],
                          'operation': operation, 'arguments': arguments or {},
                          'timeout': timeout}).encode() + b'\n'
     if len(packet) > MAX_MESSAGE:
         raise RuntimeError('Painter link request exceeds 1 MiB.')
-    with socket.create_connection(('127.0.0.1', info['port']), timeout=timeout) as connection:
+    try:
+        connection = socket.create_connection(('127.0.0.1', info['port']), timeout=connect_timeout)
+    except OSError as error:
+        # A Painter that exits without stopping the plugin (crash, kill, some
+        # shutdowns) leaves its discovery file behind. Any failure to connect
+        # means nothing listens there. Windows retries a refused loopback
+        # connect for about two seconds, so it often surfaces as a timeout.
+        raise NotRunning('The Beaver3D Painter plugin is not running.') from error
+    with connection:
         connection.settimeout(timeout + 2)
         connection.sendall(packet)
         with connection.makefile('rb') as stream:
@@ -54,11 +70,26 @@ def request(operation, arguments=None, timeout=600, discovery=None):
     return result['result']
 
 
-def available():
+def request(operation, arguments=None, timeout=600, discovery=None, connect_timeout=5):
+    return _exchange(_discover(discovery), operation, arguments, timeout, connect_timeout)
+
+
+def available(timeout=10, discovery=None):
+    """The plugin's status, or None when no plugin is running so callers fall
+    back to Painter's remote scripting. A plugin that accepts the connection
+    but does not answer raises instead: falling back would launch a second
+    Painter beside the one that is stuck."""
     try:
-        return request('status', timeout=2)
-    except (FileNotFoundError, ConnectionRefusedError):
+        info = _discover(discovery)
+    except FileNotFoundError:
         return None
+    try:
+        return _exchange(info, 'status', None, timeout, connect_timeout=2)
+    except NotRunning:
+        return None
+    except (OSError, ValueError, RuntimeError) as error:
+        raise RuntimeError('The Beaver3D plugin in Painter is not responding. Close any open '
+                           'dialog in Painter or wait for its current task to finish, then retry.') from error
 
 
 class Server:

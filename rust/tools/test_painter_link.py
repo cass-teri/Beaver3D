@@ -63,6 +63,49 @@ class LinkTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def write_discovery(self, path, port, version=1):
+        path.write_text(json.dumps({'version': version, 'port': port, 'token': 'stale', 'pid': 1}),
+                        encoding='utf-8')
+
+    def test_discovery_file_left_by_a_closed_painter_means_no_plugin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / 'discovery.json'
+            listener = socket.create_server(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+            listener.close()
+            self.write_discovery(path, port)
+            self.assertIsNone(painter_link.available(discovery=path))
+            self.assertIsNone(painter_link.available(discovery=pathlib.Path(temp) / 'missing.json'))
+
+    def test_windows_slow_refusal_surfacing_as_a_timeout_means_no_plugin(self):
+        # Windows retries a refused loopback connect for ~2 s, so a stale port
+        # raised TimeoutError('timed out') from connect and aborted the import.
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / 'discovery.json'
+            self.write_discovery(path, 50123)
+            with patch.object(painter_link.socket, 'create_connection', side_effect=TimeoutError('timed out')):
+                self.assertIsNone(painter_link.available(discovery=path))
+                with self.assertRaisesRegex(painter_link.NotRunning, 'not running'):
+                    painter_link.request('export', {}, discovery=path)
+
+    def test_plugin_that_accepts_but_never_answers_is_an_error_not_absence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / 'discovery.json'
+            server = painter_link.Server(Mock(), path)
+            try:
+                # Never pumped: Painter's UI thread is blocked by a dialog or task.
+                with self.assertRaisesRegex(RuntimeError, 'not responding'):
+                    painter_link.available(timeout=1, discovery=path)
+            finally:
+                server.close()
+
+    def test_incompatible_plugin_still_asks_for_a_reinstall(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / 'discovery.json'
+            self.write_discovery(path, 50123, version=999)
+            with self.assertRaisesRegex(RuntimeError, 'reinstall'):
+                painter_link.available(discovery=path)
+
     def test_expired_queued_mesh_reload_is_not_executed(self):
         with tempfile.TemporaryDirectory() as temp:
             handler = Mock()

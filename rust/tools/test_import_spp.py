@@ -55,6 +55,22 @@ class BridgeTests(unittest.TestCase):
                 sleep.assert_called_once()
                 launch.return_value.poll.assert_not_called()
 
+    def test_stale_plugin_discovery_falls_back_to_remote_scripting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            discovery = directory / 'painter-plugin.json'
+            discovery.write_text(json.dumps({'version': 1, 'port': 50123, 'token': 'stale'}), encoding='utf-8')
+            with patch.dict(import_spp.painter_link.os.environ, {'BEAVER_PAINTER_DISCOVERY': str(discovery)}), \
+                 patch.object(import_spp.painter_link.socket, 'create_connection',
+                              side_effect=TimeoutError('timed out')), \
+                 patch.object(import_spp, 'connected', return_value=True), \
+                 patch.object(import_spp, 'select_project'), \
+                 patch.object(import_spp, 'remote', return_value=True) as remote:
+                import_spp.export_project(directory / 'test.spp', directory, 'painter')
+            # The export script ran through Painter's remote scripting instead of aborting.
+            self.assertTrue(remote.call_args.args[0].startswith('_beaver_directory = '))
+            self.assertEqual(remote.call_args.kwargs.get('timeout'), 600)
+
     def test_service_startup_has_a_deadline(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp)
