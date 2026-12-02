@@ -161,7 +161,8 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
     - [x] Build the normal Windows release and refresh the stable MCP bridge.
     - [x] Stop calling Painter's compatibility string properties during Texture Set matching and export; batch material edits and rollback to defer intermediate texture recomputation. Pass all 20 Python Painter regressions, including callable-name and batch/rollback checks.
     - [x] Build the warning/batching fix in `rust/target/openai-mcp` and refresh the stable MCP bridge. The default release build reaches executable replacement but is blocked by the running app's lock.
-    - [ ] Confirm live material import in Painter. The OpenPBR playground send timed out during material import and restored its shader assignments; the deprecation warnings are fixed and edits are now batched, but the rebuilt app needs relaunching before a live retry. The prepared transfer remains in `rust/target/painter-material-qa` for retry.
+    - [x] Identify rejected bitmap color spaces by material, input, texture path and supported spaces, retaining rollback. A live isolated shader/EXR/PNG transfer succeeds in Painter 2026 and restores the original project; the last full Playground transfer reports `Invalid colorspace 'standard sRGB'`, which the isolated checks do not reproduce.
+    - [ ] Confirm the full Playground material import in Painter. Its last send rejected `standard sRGB` and restored shader assignments. Retry with the rebuilt app's contextual error reporting to locate the failing input. The prepared transfer remains in `rust/target/painter-material-qa` for retry.
   - [ ] Validate with ZBrush on Windows and macOS: SubTool orientation and UV direction, in-place updates keeping subdivision levels, and new SubTools.
   - [ ] Validate with Painter: reloading a real project's mesh after moves and retopology, the Texture Set check, and new projects with UDIMs and without UVs.
 

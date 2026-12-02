@@ -63,6 +63,18 @@ ENABLES = {
 GROUP = 'Beaver3D OpenPBR'
 
 
+def set_bitmap_color_space(source, entry, material, key, path):
+    space = (cm.NormalColorSpace.NormalXYZRight if entry['direction'] else
+             cm.GenericColorSpace.sRGB if entry.get('color') else cm.GenericColorSpace.Raw)
+    try:
+        source.set_color_space(space)
+    except ValueError as error:
+        available = ', '.join(str(value) for value in source.list_available_color_spaces())
+        raise RuntimeError(
+            f'{material}/{key}: Painter rejected {space} for {path}. '
+            f'Available bitmap color spaces: {available}. {error}') from error
+
+
 def load_manifest(path):
     manifest = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
     if manifest.get('version') != 1 or not manifest.get('materials'):
@@ -174,10 +186,7 @@ def apply_materials(manifest):
                                                                  name=pathlib.Path(paths[0]).stem,
                                                                  group='Beaver3D')
                     source = fill.set_source(channel, imported.identifier())
-                    if entry['direction']:
-                        source.set_color_space(cm.NormalColorSpace.NormalXYZRight)
-                    else:
-                        source.set_color_space(cm.GenericColorSpace.sRGB if entry.get('color') else cm.GenericColorSpace.Raw)
+                    set_bitmap_color_space(source, entry, material['name'], key, paths[0])
                     fill.set_projection_mode(layers.ProjectionMode.Fill)
                 else:
                     values = entry['value']

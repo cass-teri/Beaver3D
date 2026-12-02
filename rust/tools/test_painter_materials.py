@@ -85,6 +85,7 @@ class Painter:
                          'texturesets': {'Renamed body': {'shader': 'Main'}, 'Other': {'shader': 'Main'}}}
         self.original = copy.deepcopy(self.snapshot)
         self.imported = []
+        self.reject_bitmap_space = False
         self.batching = False
         self.batches = 0
 
@@ -130,6 +131,18 @@ class Painter:
 
         def fill(group):
             node = Node(group.stack, root=False)
+            original = node.set_source
+
+            def set_source(channel, value):
+                source = original(channel, value)
+                if self.reject_bitmap_space and isinstance(value, str):
+                    def reject(space):
+                        raise ValueError("Invalid colorspace 'standard sRGB'")
+                    source.set_color_space = reject
+                    source.list_available_color_spaces = lambda: ['raw']
+                return source
+
+            node.set_source = set_source
             group.children.append(node)
             return node
 
@@ -233,6 +246,26 @@ class MaterialTests(unittest.TestCase):
                 self.execute(painter, pathlib.Path(temp), [{'name': 'missing', 'inputs': {}}])
         self.assertEqual(painter.snapshot, painter.original)
         self.assertEqual(painter.stack.roots, [painter.paint])
+
+    def test_bitmap_color_space_error_identifies_input_and_restores_project(self):
+        painter = Painter()
+        painter.reject_bitmap_space = True
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            texture = directory/'color.exr'
+            texture.touch()
+            with self.assertRaises(RuntimeError) as raised:
+                self.execute(painter, directory, [{'name': 'body', 'inputs': {
+                    'emission_color': entry([1]*3, vector=True, color=True,
+                                            textures=[str(texture)])}}])
+        message = str(raised.exception)
+        self.assertIn('body/emission_color', message)
+        self.assertIn(str(texture), message)
+        self.assertIn('Available bitmap color spaces: raw', message)
+        self.assertIn("Invalid colorspace 'standard sRGB'", message)
+        self.assertEqual(painter.stack.roots, [painter.paint])
+        self.assertEqual(list(painter.stack.channels), [Channel.BaseColor])
+        self.assertEqual(painter.snapshot, painter.original)
 
 
 if __name__ == '__main__':
