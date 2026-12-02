@@ -187,8 +187,14 @@ const ACCELERATION_BINDING: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEn
     count: None,
 };
 const IN_FLIGHT: usize = 4;
-/// Longest wait for any single GPU submission before falling back to the CPU.
-const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
+/// Sample batches that take the GPU longer than this shrink, down to one sample
+/// per submission. On the display GPU they share the UI's queue, so this also
+/// keeps UI stalls short.
+const GPU_BATCH_TARGET: Duration = Duration::from_millis(500);
+/// Longest wait for any single GPU submission before treating the device as
+/// stalled and falling back to the CPU. Paced sample batches stay far inside it,
+/// so a slow but working device keeps rendering.
+const GPU_WAIT_LIMIT: Duration = Duration::from_secs(30);
 /// Video memory a hardware acceleration structure may need per triangle while it
 /// is built: vertex input, the structure itself and build scratch, generously.
 const ACCELERATION_BYTES_PER_TRIANGLE: u64 = 160;
@@ -1017,10 +1023,11 @@ pub struct GpuContext {
     /// Ray tracing hardware is available and has not failed on this device.
     hardware: AtomicBool,
     serial: Mutex<()>,
-    /// Sample batches submitted without waiting, oldest first. They live on the
-    /// context so work left queued by a cancelled or failed job is settled by the
-    /// next job one batch at a time, not inside a single longer wait.
-    queued: Mutex<VecDeque<wgpu::SubmissionIndex>>,
+    /// Sample batches submitted without waiting, oldest first, with their sample
+    /// counts. They live on the context so work left queued by a cancelled or
+    /// failed job is settled by the next job one batch at a time, not inside a
+    /// single longer wait.
+    queued: Mutex<VecDeque<(wgpu::SubmissionIndex, u32)>>,
     pub name: String,
     /// Native tests stand in for a small video memory budget.
     #[cfg(test)]
@@ -1365,29 +1372,33 @@ impl GpuContext {
             })
     }
 
-    /// Records a sample batch that completes in the background.
-    fn enqueue(&self, index: wgpu::SubmissionIndex) -> Result<(), String> {
+    /// Records a batch of `samples` that completes in the background.
+    fn enqueue(&self, index: wgpu::SubmissionIndex, samples: u32) -> Result<(), String> {
         self.queued
             .lock()
             .map_err(|_| "GPU submission queue is unavailable")?
-            .push_back(index);
+            .push_back((index, samples));
         Ok(())
     }
 
     /// Waits for queued batches, oldest first, until at most `keep` remain.
-    fn settle(&self, keep: usize) -> Result<(), String> {
+    /// Returns the sample count of the last batch waited for and how long that took.
+    fn settle(&self, keep: usize) -> Result<Option<(u32, Duration)>, String> {
+        let mut last = None;
         loop {
-            let oldest = {
+            let (oldest, samples) = {
                 let mut queued = self
                     .queued
                     .lock()
                     .map_err(|_| "GPU submission queue is unavailable")?;
                 if queued.len() <= keep {
-                    return Ok(());
+                    return Ok(last);
                 }
                 queued.pop_front().unwrap()
             };
+            let started = Instant::now();
             self.wait_for(oldest)?;
+            last = Some((samples, started.elapsed()));
         }
     }
 
@@ -1987,6 +1998,7 @@ impl GpuContext {
         }
         let mut last_preview = None;
         let mut cadence = PreviewCadence::default();
+        let mut batch_limit = lanes;
         let region = request.output_rect();
         let full_pixels = (region.width * region.height) as u64;
         for core in tiles {
@@ -2021,7 +2033,7 @@ impl GpuContext {
                         4 - (sample - minimum) % 4
                     }
                 });
-                let batch = lanes
+                let batch = batch_limit
                     .min(until_flush)
                     .min(until_convergence)
                     .min(request.samples - sample);
@@ -2055,7 +2067,9 @@ impl GpuContext {
                 let mut submission = loop {
                     // A slot cannot be overwritten until its earlier dispatch has
                     // completed. Keep three more submissions queued while waiting.
-                    self.settle(IN_FLIGHT - 1)?;
+                    if let Some((samples, waited)) = self.settle(IN_FLIGHT - 1)? {
+                        batch_limit = paced_batch(batch_limit, lanes, samples, waited);
+                    }
                     if !request.checkpoint(cancel) {
                         return Ok(());
                     }
@@ -2142,7 +2156,7 @@ impl GpuContext {
                         self.queue.submit([encoder.finish()])
                     })?;
                 }
-                self.enqueue(submission)?;
+                self.enqueue(submission, batch)?;
                 let dynamic_offset = (next_slot as u64 * uniform_stride) as u32;
                 next_slot = (next_slot + 1) % IN_FLIGHT;
                 let previous_sample = sample;
@@ -2415,6 +2429,20 @@ impl GpuContext {
         Ok(result)
     }
 }
+/// The next sample batch limit, given that waiting for the last batch of
+/// `samples` took `waited`. With the queue full, that wait is about the batch's
+/// GPU time. Slow batches shrink in proportion, down to one sample; quick ones
+/// double back toward `lanes`.
+fn paced_batch(limit: u32, lanes: u32, samples: u32, waited: Duration) -> u32 {
+    if waited > GPU_BATCH_TARGET {
+        let fitting = GPU_BATCH_TARGET.as_secs_f64() / waited.as_secs_f64() * f64::from(samples);
+        limit.min(fitting as u32).max(1)
+    } else if waited * 4 < GPU_BATCH_TARGET {
+        limit.saturating_mul(2).min(lanes)
+    } else {
+        limit
+    }
+}
 /// Video memory the OS lets this process use on the device before it moves
 /// buffers to system memory (its DXGI budget), less what the process already
 /// uses. The OS lowers the budget as other applications compete for memory, but
@@ -2640,6 +2668,25 @@ mod tests {
         assert!(compiler.is_absolute());
         assert!(compiler.is_file(), "Pinned DXC runtime must be provisioned");
         assert!(compiler.with_file_name("dxil.dll").is_file());
+    }
+    #[test]
+    fn slow_sample_batches_shrink_and_recover_without_reaching_the_stall_limit() {
+        let ms = Duration::from_millis;
+        // Eight samples that took over 10 s once failed the whole GPU render.
+        assert_eq!(paced_batch(8, 8, 8, ms(10_000)), 1);
+        assert_eq!(paced_batch(8, 8, 8, ms(1_000)), 4);
+        // A batch measured before an earlier shrink does not grow the limit.
+        assert_eq!(paced_batch(2, 8, 8, ms(1_000)), 2);
+        // One sample is the floor, however slow; quick batches grow back.
+        assert_eq!(paced_batch(1, 8, 1, ms(25_000)), 1);
+        assert_eq!(paced_batch(1, 8, 1, ms(100)), 2);
+        assert_eq!(paced_batch(5, 8, 5, ms(10)), 8);
+        assert_eq!(paced_batch(8, 8, 8, Duration::ZERO), 8);
+        // Batches near the target keep their size.
+        assert_eq!(paced_batch(4, 8, 4, ms(300)), 4);
+        // Paced batches leave a single sample sixty times the target before the
+        // device counts as stalled.
+        assert!(GPU_BATCH_TARGET * 60 <= GPU_WAIT_LIMIT);
     }
     #[test]
     fn shader_status_follows_the_oldest_build_until_it_finishes() {

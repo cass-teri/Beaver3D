@@ -614,6 +614,12 @@ The BVH, materials and light tables must fit on the device. Paged tiles use one
 sample lane, and an oversized tile working set or photon caustics that require
 paging trigger CPU fallback.
 
+GPU sample batches are paced to about half a second each. A batch that takes
+longer shrinks the following ones, down to one sample per submission, and
+faster batches grow back toward **Parallel samples (GPU)**. Only a single
+submission that takes more than 30 seconds counts as a stalled GPU and
+restarts the render on the CPU.
+
 The WGSL compute shader runs BVH traversal, the existing base-surface BSDF, textures, UV0/UV1, tangent normals, cutout opacity, environment sampling, indirect lighting and emission on the wgpu device already used by the editor. It targets Metal, Vulkan and DirectX 12 without requiring hardware ray-tracing extensions. Native execution has been verified on Metal / Apple M5; Vulkan and DirectX runtime testing is still needed. The existing three-OS CI matrix validates Rust builds and the WGSL shader offline.
 
 GPU export uses tiles of at most 512 × 512 pixels, with 32-bit floating-point radiance accumulation. Progress is weighted by completed pixel-samples across tiles. Cancellation is checked between bounded dispatches and during texture upload. Final PNG conversion, alpha encoding and atomic file commit use the same path as CPU export.
