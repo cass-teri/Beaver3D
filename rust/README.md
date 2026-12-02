@@ -252,16 +252,23 @@ SubTools keep their PolyGroups, face-corner UVs, PolyPaint, and supported color
 and normal maps. Later transfers replace matching source paths while preserving
 the other SubTools and the studio rig.
 
-On macOS, build the app and run
-`python3 rust/tools/install_goz.py --install` to register it with an initialized
-ZBrush installation. Restart ZBrush and select Beaver3D from the GoZ application
-list. **File → Import latest GoZ** and **Append latest GoZ** read the shared transfer list.
+Build the app and run `python rust/tools/install_goz.py --install` on Windows,
+or `python3 rust/tools/install_goz.py --install` on macOS, to register it with an
+initialized ZBrush installation. On Windows, first run
+`python rust/tools/setup_mcp_bridge.py`; returns from ZBrush reuse the open app
+through that stable bridge, with **MCP Server** enabled. They append/update linked
+SubTools without saving the project. Errors are written to `Receive.log` in the
+shared `GoZApps/Beaver3D` folder. Restart ZBrush after installing the entry.
+**File → Import latest GoZ** and **Append latest GoZ** also read the shared transfer list.
 
 **File → Send to ZBrush…** sends models back on Windows and macOS. Choose the
 models in the dialog. Each becomes a GoZ file in ZBrush's shared
 `GoZProjects/Default` folder (under `%PUBLIC%\Pixologic` on Windows and
 `/Users/Shared/Pixologic` on macOS), and Beaver runs `GoZBrushFromApp` so ZBrush
-loads them. Use GoZ once in ZBrush first so these folders exist.
+loads them. Beaver checks its GoZ registration and selects itself as the sending
+application before notifying ZBrush. Missing registration is reported before
+launching the GoZ importer: ZBrush 2022 can crash when no valid GoZ application
+is selected. Installing the entry while ZBrush is running requires a restart.
 
 - A model imported from ZBrush rewrites the file it came from, so ZBrush updates
   that SubTool. If its triangles, PolyGroups and UVs are unchanged, as after

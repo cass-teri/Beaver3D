@@ -366,7 +366,12 @@ pub(crate) fn encode(name: &str, mesh: &rebuilt::Mesh, groups: &[u16], flags: u3
     let flags = flags & WRITABLE_FLAGS;
     let mut out = Vec::with_capacity(64 + mesh.positions.len() * 16 + mesh.polygons.len() * 52);
     out.extend_from_slice(b"GoZb 1.0 ZBrush GoZ Binary......");
-    block(&mut out, 1, 1, format!("GoZMesh_{name}").as_bytes());
+    // ZBrush reads the mesh name as a C string. Match the SDK's terminating
+    // NUL and four-byte padding; our length-based reader also accepts names
+    // without those native string-format requirements.
+    let mut name = format!("GoZMesh_{name}").into_bytes();
+    name.resize((name.len() + 1).next_multiple_of(4), 0);
+    block(&mut out, 1, 1, &name);
     block(&mut out, 5001, 1, &flags.to_le_bytes());
     let points: Vec<u8> = mesh
         .positions
@@ -691,6 +696,24 @@ impl BeaverApp {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn exported_mesh_names_are_c_strings_padded_like_the_goz_sdk() {
+        let mesh = crate::send::mesh::polygons(&[]);
+        for (name, expected) in [
+            ("A", b"GoZMesh_A\0\0\0".as_slice()),
+            ("AB", b"GoZMesh_AB\0\0".as_slice()),
+            ("ABC", b"GoZMesh_ABC\0".as_slice()),
+            ("ABCD", b"GoZMesh_ABCD\0\0\0\0".as_slice()),
+            ("Harold_spp", b"GoZMesh_Harold_spp\0\0".as_slice()),
+        ] {
+            let data = encode(name, &mesh, &[], 0);
+            let size = uint(&data, 36) as usize;
+            assert_eq!(&data[48..32 + size], expected, "{name}");
+            assert_eq!(uint(&data, 32 + size), 5001);
+            assert_eq!(uint(&data, 40), 1);
+        }
+    }
 
     fn block(result: &mut Vec<u8>, tag: u32, count: u32, payload: &[u8]) {
         for value in [tag, payload.len() as u32 + 16, count, 0] {

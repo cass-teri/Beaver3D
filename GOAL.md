@@ -148,6 +148,10 @@ See [the release guide](docs/RELEASING.md) for the publication and packaging ste
   - [ ] Validate the installed plugin against a live editable Painter project and an end-to-end mesh return. Painter's scripting port previously accepted connections but the read-only inventory probe timed out; its project was left untouched. The missing helper folder is now installed and the installed plugin imports successfully; restart Painter and enable the plugin before live validation.
 
 - [ ] Send edited scenes back to ZBrush and Substance 3D Painter.
+  - [x] Prevent ZBrush 2022's GoZ application-index crash.
+    - [x] Reject missing/incomplete Beaver3D registration before launching GoZ, select Beaver3D for outgoing transfers, and encode terminated/padded mesh names.
+    - [x] Add and install a Windows GoZ entry; receive through the stable MCP bridge without saving or discarding the open scene. Cover installation, offline/error handling, transfer selection and native name layout with regression checks.
+    - [x] Pass eight Rust GoZ/send checks and six Python setup/receiver checks; build the Windows release and refresh the stable MCP bridge. Confirm live ZBrush import after registering Beaver3D without another crash. macOS live round-trip validation remains below.
   - [x] ZBrush: write GoZ files the reader accepts, restoring quads, UVs, PolyPaint and PolyGroups; rewrite only vertex positions of unchanged SubTools; list them in `GoZ_ObjectList.txt`, run `GoZBrushFromApp`, and link new SubTools to their models.
   - [x] Painter: tag imported surfaces with their Texture Set and `.spp` (kept through USD reevaluation); export the chosen models as an OBJ; reload the linked project's mesh with strokes preserved, refusing to drop Texture Sets, or create a new project; never save Painter projects.
   - [x] Add **File → Send to ZBrush…/Send to Painter…** with model choice, background progress and cancel, and the MCP `send_to_app` tool.

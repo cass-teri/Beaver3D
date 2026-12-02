@@ -16,6 +16,8 @@ use std::{
     sync::Mutex,
 };
 
+const APPLICATION: &str = "Beaver3D";
+
 /// ZBrush's shared GoZ folder: `%PUBLIC%\Pixologic` or `/Users/Shared/Pixologic`.
 pub(crate) fn shared_folder() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
@@ -52,6 +54,24 @@ pub(crate) fn check_setup(root: &Path) -> Result<(), String> {
             "{} is missing. In ZBrush, choose Preferences > GoZ > Force Reinstall, then send again.",
             launcher.display()
         ));
+    }
+    // GoZDLL's GetGoZAppIOPrefs aborts on an invalid application index, before
+    // it even reads the mesh. A launcher alone is not a complete GoZ setup.
+    let app = root.join("GoZApps").join(APPLICATION);
+    let info = fs::read_to_string(app.join("GoZ_Info.txt")).unwrap_or_default();
+    let pref = |key: &str| {
+        info.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == key).then(|| value.trim().trim_matches('"'))
+        })
+    };
+    if pref("NAME") != Some(APPLICATION)
+        || pref("EXTENSION") != Some(".GoZ")
+        || pref("EDIT_COMMAND")
+            .filter(|command| !command.is_empty())
+            .is_none_or(|command| !app.join(command).is_file())
+    {
+        return Err("Beaver3D's GoZ entry is not installed or is incomplete. Run python rust/tools/install_goz.py --install, then restart ZBrush before sending. This prevents ZBrush crashing on an unregistered GoZ application.".into());
     }
     Ok(())
 }
@@ -209,11 +229,18 @@ pub(crate) fn write_transfer(
         &root.join("GoZBrush").join("GoZ_ObjectList.txt"),
         list.as_bytes(),
     )?;
+    // The SDK requires the sending app to select itself. An absent/stale
+    // selection gives ZBrush an invalid index; another app selects its flips.
+    write_atomic(
+        &root.join("GoZBrush").join("GoZ_Application.txt"),
+        format!("{APPLICATION}\n").as_bytes(),
+    )?;
     Ok(sent)
 }
 
 /// Ask ZBrush to load the object list, starting ZBrush if needed.
 pub(crate) fn notify(root: &Path) -> Result<(), String> {
+    check_setup(root)?;
     let launcher = launcher(root);
     let mut command = if cfg!(target_os = "macos") {
         let mut command = std::process::Command::new("/usr/bin/open");
@@ -292,6 +319,10 @@ mod tests {
         let list = fs::read_to_string(temp.path().join("GoZBrush/GoZ_ObjectList.txt")).unwrap();
         let listed = goz::object_paths(&temp.path().join("GoZBrush/GoZ_ObjectList.txt")).unwrap();
         assert_eq!(list.lines().count(), 1);
+        assert_eq!(
+            fs::read_to_string(temp.path().join("GoZBrush/GoZ_Application.txt")).unwrap(),
+            "Beaver3D\n"
+        );
         assert_eq!(fs::canonicalize(&listed[0]).unwrap(), sent[0].path);
         // A second model of the same name does not replace the first file.
         let again = write_transfer(
@@ -363,5 +394,28 @@ mod tests {
         assert_eq!(plain(Path::new(r"\\?\UNC\host\share\x")), r"\\host\share\x");
         let temp = tempfile::tempdir().unwrap();
         assert!(check_setup(temp.path()).is_err());
+    }
+
+    #[test]
+    fn missing_or_broken_application_is_rejected_before_launching_zbrush() {
+        let temp = root();
+        let launcher = launcher(temp.path());
+        if cfg!(target_os = "macos") {
+            fs::create_dir_all(&launcher).unwrap();
+        } else {
+            fs::write(&launcher, b"not an executable").unwrap();
+        }
+        assert!(check_setup(temp.path()).unwrap_err().contains("GoZ entry"));
+        assert!(notify(temp.path()).unwrap_err().contains("GoZ entry"));
+        let app = temp.path().join("GoZApps/Beaver3D");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(
+            app.join("GoZ_Info.txt"),
+            "NAME = \"Beaver3D\"\nEXTENSION = \".GoZ\"\nEDIT_COMMAND = \"Receive.bat\"\n",
+        )
+        .unwrap();
+        assert!(check_setup(temp.path()).is_err());
+        fs::write(app.join("Receive.bat"), b"receiver").unwrap();
+        assert!(check_setup(temp.path()).is_ok());
     }
 }
