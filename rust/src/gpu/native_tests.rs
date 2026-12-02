@@ -498,6 +498,62 @@ fn native_adaptive_gpu_keeps_counts_across_lanes_flushes_and_unaligned_regions()
 #[test]
 #[ignore = "Requires a native compute GPU"]
 fn native_paged_geometry_and_texture_match_resident_samples() {
+    let mut req = paging_request();
+    let cancel = AtomicBool::new(false);
+    let resident = device(wgpu::Limits::default())
+        .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
+        .unwrap()
+        .unwrap();
+    let center = resident.pixels[16 * 32 + 16];
+    assert!(center.r() > 0 && center.g() > 0 && center.a() == 255);
+
+    // The shared OpenPBR LUT is already over 1 MiB. Fit it plus a small
+    // working set, while keeping the combined scene too large to be resident.
+    req.sampling.gpu_budget_mib = 2;
+    let paged = device(wgpu::Limits {
+        max_storage_buffer_binding_size: 2 * 1024 * 1024,
+        ..wgpu::Limits::default()
+    })
+    .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
+    .unwrap()
+    .unwrap();
+    assert_eq!(paged, resident);
+}
+
+/// Without a set budget, renders fit the video memory the OS lets the process
+/// use: paging with the software BVH, or reporting that nothing fits, instead of
+/// letting the OS move a hardware-traced scene to system memory.
+#[test]
+#[ignore = "Requires a native compute GPU"]
+fn native_automatic_budget_pages_within_free_video_memory() {
+    let context = device(wgpu::Limits::default());
+    #[cfg(target_os = "windows")]
+    {
+        let free = free_video_memory(&context.device).expect("DXGI reports free video memory");
+        println!("Free video memory: {:.1} MiB", free as f64 / 1048576.);
+        assert!((1..1 << 40).contains(&free));
+    }
+    let req = paging_request();
+    let cancel = AtomicBool::new(false);
+    let render = |free: Option<u64>| {
+        *context.test_free_video_memory.lock().unwrap() = free;
+        context
+            .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
+            .map(Option::unwrap)
+    };
+    let resident = render(None).unwrap();
+    // Leave a budget of 2 MiB, which the paging test shows fits the working set
+    // but not the scene or its acceleration structure.
+    assert_eq!(
+        render(Some(2 * 1024 * 1024 * 10 / 9 + 10)).unwrap(),
+        resident
+    );
+    let error = render(Some(64 * 1024)).unwrap_err();
+    assert!(error.contains("of free video memory"), "{error}");
+    assert_eq!(render(None).unwrap(), resident);
+}
+
+fn paging_request() -> Request {
     use base64::Engine;
 
     let mut doc = Document::obj(
@@ -536,25 +592,7 @@ fn native_paged_geometry_and_texture_match_resident_samples() {
     req.options.ambient = 1.;
     req.samples = 3;
     req.bounces = 1;
-    let cancel = AtomicBool::new(false);
-    let resident = device(wgpu::Limits::default())
-        .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
-        .unwrap()
-        .unwrap();
-    let center = resident.pixels[16 * 32 + 16];
-    assert!(center.r() > 0 && center.g() > 0 && center.a() == 255);
-
-    // The shared OpenPBR LUT is already over 1 MiB. Fit it plus a small
-    // working set, while keeping the combined scene too large to be resident.
-    req.sampling.gpu_budget_mib = 2;
-    let paged = device(wgpu::Limits {
-        max_storage_buffer_binding_size: 2 * 1024 * 1024,
-        ..wgpu::Limits::default()
-    })
-    .render_tiled(&req, &cancel, 16, None, None, |_, _| {})
-    .unwrap()
-    .unwrap();
-    assert_eq!(paged, resident);
+    req
 }
 
 #[test]

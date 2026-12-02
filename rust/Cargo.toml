@@ -55,5 +55,5 @@ windows-sys = { version = "0.61.2", features = ["Win32_UI_Input", "Win32_UI_Wind
 # Cached DX12 pipelines: write wgpu's HLSL with naga and compile it with the
 # bundled DXC. Same versions wgpu-hal uses, so the device handles interoperate.
 naga = { version = "27.0.3", features = ["wgsl-in", "hlsl-out"] }
-windows = { version = "0.58.0", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Direct3D12"] }
+windows = { version = "0.58.0", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Dxc", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
 libloading = "0.8.9"

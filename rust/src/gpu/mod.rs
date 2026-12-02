@@ -189,6 +189,9 @@ const ACCELERATION_BINDING: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEn
 const IN_FLIGHT: usize = 4;
 /// Longest wait for any single GPU submission before falling back to the CPU.
 const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
+/// Video memory a hardware acceleration structure may need per triangle while it
+/// is built: vertex input, the structure itself and build scratch, generously.
+const ACCELERATION_BYTES_PER_TRIANGLE: u64 = 160;
 const TILE: usize = 512;
 /// Resident texture budget, also capped by the device's storage binding limit.
 /// At 512 MiB the OpenPBR Playground's textures were resampled to about 43%
@@ -1019,6 +1022,9 @@ pub struct GpuContext {
     /// next job one batch at a time, not inside a single longer wait.
     queued: Mutex<VecDeque<wgpu::SubmissionIndex>>,
     pub name: String,
+    /// Native tests stand in for a small video memory budget.
+    #[cfg(test)]
+    test_free_video_memory: Mutex<Option<u64>>,
 }
 impl GpuContext {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo) -> Self {
@@ -1032,6 +1038,8 @@ impl GpuContext {
             hardware: AtomicBool::new(hardware),
             serial: Mutex::new(()),
             queued: Mutex::new(VecDeque::new()),
+            #[cfg(test)]
+            test_free_video_memory: Mutex::new(None),
             name: format!(
                 "GPU / {:?} / {}{}",
                 info.backend,
@@ -1382,6 +1390,14 @@ impl GpuContext {
             self.wait_for(oldest)?;
         }
     }
+
+    fn free_video_memory(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(free) = *self.test_free_video_memory.lock().unwrap() {
+            return Some(free);
+        }
+        free_video_memory(&self.device)
+    }
     #[cfg(test)]
     pub fn render(
         &self,
@@ -1550,6 +1566,15 @@ impl GpuContext {
             .max_buffer_size
             .min(u64::from(limits.max_storage_buffer_binding_size));
         let gpu_budget_mib = request.sampling.gpu_budget_mib;
+        // Without a set budget, fit the video memory the OS lets this process use.
+        // Beyond it, Windows moves buffers to system memory, where tracing slows
+        // severely. Keep a tenth spare for allocations not counted here.
+        let budget = if gpu_budget_mib == 0 {
+            self.free_video_memory()
+                .map_or(u64::MAX, |free| free - free / 10)
+        } else {
+            u64::from(gpu_budget_mib) * 1024 * 1024
+        };
         let triangle_bytes = (request.document.triangles.len() * size_of::<GpuTriangle>()) as u64;
         // Preserve the existing automatic texture fit for ordinary resident renders.
         let pack_budget =
@@ -1566,7 +1591,7 @@ impl GpuContext {
                 cancel,
             )
         };
-        // Ray tracing hardware needs the whole scene resident; budgets and
+        // Ray tracing hardware needs the whole scene resident; set budgets and
         // paging keep the software BVH. A failed pipeline or build falls back.
         let mut hardware = self.hardware.load(Ordering::Relaxed)
             && gpu_budget_mib == 0
@@ -1575,6 +1600,66 @@ impl GpuContext {
         let Some(mut scene) = pack(hardware)? else {
             return Ok(());
         };
+        let halo = style_halo
+            + request.options.post_process.halo(request.size)
+            + if request.denoise.active() {
+                denoise::HALO
+            } else {
+                0
+            };
+        let photon_config = request
+            .caustics
+            .filter(|_| !scene.emitters.is_empty())
+            .and_then(|settings| {
+                caustics::guide_bounds(&request.document, &request.assets, cancel)
+                    .map(|guide| (settings, guide))
+            });
+        let photon_capacity = photon_config.map_or(0, |(settings, _)| u64::from(settings.count))
+            * std::mem::size_of::<GpuPhoton>() as u64;
+        let adaptive_group = request.adaptive.map_or(1, |s| s.group.clamp(1, 4));
+        let lane_planes = if request.adaptive.is_some() { 2 } else { 1 };
+        let minimum_planes = lane_planes + u64::from(request.adaptive.is_some());
+        let expanded_edge = tile_edge + 2 * halo + 2 * (adaptive_group - 1);
+        let plane_bytes = (request.size[0].min(expanded_edge)
+            * request.size[1].min(expanded_edge)
+            * std::mem::size_of::<FilmPixel>()) as u64;
+        if plane_bytes * minimum_planes + photon_capacity > binding_limit {
+            return Err("Tile and photon map exceed the GPU storage binding limit".into());
+        }
+        let photon_readback =
+            photon_capacity.min(u64::from(PHOTON_BATCH) * std::mem::size_of::<GpuPhoton>() as u64);
+        let readback_bytes = plane_bytes.max(photon_readback);
+        let minimum = plane_bytes * minimum_planes + readback_bytes;
+        let uniform_stride = (size_of::<Parameters>() as u64)
+            .div_ceil(u64::from(limits.min_uniform_buffer_offset_alignment))
+            * u64::from(limits.min_uniform_buffer_offset_alignment);
+        // Scene buffers other than triangles, which paging can stream.
+        let auxiliary = |scene: &PackedScene<'_>| {
+            scene.scene_storage_sizes()[1..]
+                .iter()
+                .map(|&bytes| bytes.max(16) as u64)
+                .sum::<u64>()
+                + uniform_stride * IN_FLIGHT as u64
+                + paging::TABLE_START
+                + photon_capacity
+        };
+        let resident = |scene: &PackedScene<'_>, hardware: bool| {
+            auxiliary(scene)
+                + triangle_bytes.max(16)
+                + scene.image_bytes
+                + u64::from(hardware)
+                    * request.document.triangles.len() as u64
+                    * ACCELERATION_BYTES_PER_TRIANGLE
+        };
+        if hardware && resident(&scene, true) + minimum > budget {
+            // The acceleration structure would not fit beside the scene; page
+            // it with the software BVH instead.
+            hardware = false;
+            let Some(software) = pack(false)? else {
+                return Ok(());
+            };
+            scene = software;
+        }
         let (pipeline, layout, acceleration) = loop {
             let attempt = self.pipeline(hardware).and_then(|(pipeline, layout)| {
                 let acceleration = if hardware {
@@ -1604,64 +1689,21 @@ impl GpuContext {
         if !request.checkpoint(cancel) {
             return Ok(());
         }
-        let halo = style_halo
-            + request.options.post_process.halo(request.size)
-            + if request.denoise.active() {
-                denoise::HALO
-            } else {
-                0
-            };
-        let photon_config = request
-            .caustics
-            .filter(|_| !scene.emitters.is_empty())
-            .and_then(|settings| {
-                caustics::guide_bounds(&request.document, &request.assets, cancel)
-                    .map(|guide| (settings, guide))
-            });
-        let photon_capacity = photon_config.map_or(0, |(settings, _)| u64::from(settings.count))
-            * std::mem::size_of::<GpuPhoton>() as u64;
-        let adaptive_group = request.adaptive.map_or(1, |s| s.group.clamp(1, 4));
-        let lane_planes = if request.adaptive.is_some() { 2 } else { 1 };
-        let minimum_planes = lane_planes + u64::from(request.adaptive.is_some());
-        let expanded_edge = tile_edge + 2 * halo + 2 * (adaptive_group - 1);
-        let plane_bytes = (request.size[0].min(expanded_edge)
-            * request.size[1].min(expanded_edge)
-            * std::mem::size_of::<FilmPixel>()) as u64;
-        if plane_bytes * minimum_planes + photon_capacity > binding_limit {
-            return Err("Tile and photon map exceed the GPU storage binding limit".into());
-        }
         let flush_samples = request.sampling.flush_samples;
         let custom_flush = flush_samples > 1;
         let mut budget_lanes = (((binding_limit - photon_capacity) / plane_bytes - 1) / lane_planes)
             .max(1)
             .min(u64::from(limits.max_compute_workgroups_per_dimension))
             as u32;
-        let photon_readback =
-            photon_capacity.min(u64::from(PHOTON_BATCH) * std::mem::size_of::<GpuPhoton>() as u64);
-        let budget = if gpu_budget_mib == 0 {
-            u64::MAX
-        } else {
-            u64::from(gpu_budget_mib) * 1024 * 1024
-        };
-        let uniform_stride = (size_of::<Parameters>() as u64)
-            .div_ceil(u64::from(limits.min_uniform_buffer_offset_alignment))
-            * u64::from(limits.min_uniform_buffer_offset_alignment);
-        let auxiliary_bytes = scene.scene_storage_sizes()[1..]
-            .iter()
-            .map(|&bytes| bytes.max(16) as u64)
-            .sum::<u64>()
-            + uniform_stride * IN_FLIGHT as u64
-            + paging::TABLE_START
-            + photon_capacity;
-        let fixed_bytes = auxiliary_bytes + triangle_bytes.max(16) + scene.image_bytes;
-        let readback_bytes = plane_bytes.max(photon_readback);
-        let minimum = plane_bytes * minimum_planes + readback_bytes;
+        let auxiliary_bytes = auxiliary(&scene);
+        let fixed_bytes = resident(&scene, hardware);
         let paged = triangle_bytes > binding_limit
             || scene.image_bytes > binding_limit
             || fixed_bytes + minimum > budget;
         scene.check_limits(&limits, paged)?;
         if paged && hardware {
-            // Unreachable: hardware scenes have no budget and fit their bindings.
+            // Unreachable: hardware is only kept for scenes that fit the budget
+            // and their bindings.
             return Err("GPU scene paging requires the software BVH".into());
         }
         let mut pages = if paged {
@@ -1674,8 +1716,16 @@ impl GpuContext {
             if trace_bytes > binding_limit
                 || auxiliary_bytes + trace_bytes + readback_bytes >= budget
             {
+                let limit = if gpu_budget_mib == 0 {
+                    format!(
+                        "auto budget: {:.1} MiB of free video memory",
+                        budget as f64 / 1048576.
+                    )
+                } else {
+                    format!("budget: {gpu_budget_mib} MiB")
+                };
                 return Err(format!(
-                    "GPU trace buffers need {:.1} MiB on {} (budget: {gpu_budget_mib} MiB); tile leaves no room for paging",
+                    "GPU trace buffers need {:.1} MiB on {} ({limit}); tile leaves no room for paging",
                     (fixed_bytes + minimum) as f64 / 1048576.,
                     self.name
                 ));
@@ -2364,6 +2414,36 @@ impl GpuContext {
         readback.unmap();
         Ok(result)
     }
+}
+/// Video memory the OS lets this process use on the device before it moves
+/// buffers to system memory (its DXGI budget), less what the process already
+/// uses. The OS lowers the budget as other applications compete for memory, but
+/// may instead evict an idle application's allocations. `None` where the
+/// platform does not say.
+#[cfg(target_os = "windows")]
+fn free_video_memory(device: &wgpu::Device) -> Option<u64> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+        IDXGIAdapter3, IDXGIFactory4,
+    };
+    let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    unsafe {
+        let luid = device
+            .as_hal::<wgpu::hal::api::Dx12>()?
+            .raw_device()
+            .GetAdapterLuid();
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().ok()?;
+        let adapter: IDXGIAdapter3 = factory.EnumAdapterByLuid(luid).ok()?;
+        adapter
+            .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
+            .ok()?;
+    }
+    Some(info.Budget.saturating_sub(info.CurrentUsage))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn free_video_memory(_: &wgpu::Device) -> Option<u64> {
+    None
 }
 fn parameters(
     request: &crate::render_job::Request,

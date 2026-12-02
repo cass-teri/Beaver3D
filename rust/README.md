@@ -605,7 +605,11 @@ If the scene exceeds the budget or the triangle or texture storage binding
 limit, the GPU uploads triangle and full-resolution texture pages on demand
 from host memory. The page cache is local to each tile. Samples replay with the
 same seed after a page fault. Automatic budgeting retains the usual texture
-resizing for resident scenes and can page oversized triangle buffers.
+resizing for resident scenes and can page oversized triangle buffers. On
+Windows it also fits the video memory budget the OS gives Beaver3D, less what
+Beaver3D already uses and a tenth spare: a scene that does not fit there, with
+its ray tracing acceleration structure, pages with the software BVH rather than
+spilling into system memory.
 The BVH, materials and light tables must fit on the device. Paged tiles use one
 sample lane, and an oversized tile working set or photon caustics that require
 paging trigger CPU fallback.

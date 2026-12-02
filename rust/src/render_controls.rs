@@ -223,7 +223,7 @@ impl BeaverApp {
         }
         let mut budget = settings.gpu_budget_mib;
         ui.label("GPU buffer budget (MiB)").on_hover_text(
-            "Per device for path tracing. Zero uses automatic limits. Larger scenes page geometry and textures, then fall back to CPU if a tile still exceeds the budget.",
+            "Per device for path tracing. Zero fits the video memory Windows lets Beaver3D use (elsewhere, zero sets no limit). Larger scenes page geometry and textures, then fall back to CPU if a tile still exceeds the budget.",
         );
         if controls::row(
             ui,

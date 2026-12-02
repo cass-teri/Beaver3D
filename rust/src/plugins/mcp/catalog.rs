@@ -339,7 +339,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         Sampling,
         Integer(0., 65536.),
         "0",
-        "Per-device GPU buffer budget; zero uses automatic limits."
+        "Per-device GPU buffer budget; zero fits the video memory Windows lets Beaver3D use (elsewhere, zero sets no limit)."
     ),
     entry!(
         "rustWorkChunk",
