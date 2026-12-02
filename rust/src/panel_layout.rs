@@ -330,7 +330,8 @@ impl BeaverApp {
         ] {
             panels.retain(|&panel| self.panel_visible(panel));
             let dragging = egui::DragAndDrop::has_payload_of_type::<Panel>(ctx);
-            if panels.is_empty() && !dragging {
+            // A fullscreen viewport hides the docks; floating panels stay open.
+            if self.viewport_fullscreen.is_some() || panels.is_empty() && !dragging {
                 continue;
             }
             let id = egui::Id::new(match side {

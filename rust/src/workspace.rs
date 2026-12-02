@@ -9,11 +9,30 @@ impl BeaverApp {
     }
 
     pub(crate) fn workspace_chrome(&mut self, ctx: &egui::Context) {
-        self.project_bar(ctx);
-        self.status_bar(ctx);
+        // A fullscreen viewport keeps its toolbar; the timeline and docks hide themselves.
+        if self.viewport_fullscreen.is_none() {
+            self.project_bar(ctx);
+            self.status_bar(ctx);
+        }
         self.timeline_bar(ctx);
         self.panel_docks(ctx);
         self.viewport_toolbar(ctx);
+    }
+
+    /// Fill the screen with the viewport and its toolbar, or restore the workspace.
+    /// Leaving keeps the window fullscreen if it already was on entry.
+    pub(crate) fn toggle_viewport_fullscreen(&mut self, ctx: &egui::Context) {
+        if let Some(window_was_fullscreen) = self.viewport_fullscreen.take() {
+            if !window_was_fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+        } else {
+            let window_fullscreen = ctx.input(|i| i.viewport().fullscreen == Some(true));
+            if !window_fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            }
+            self.viewport_fullscreen = Some(window_fullscreen);
+        }
     }
 
     fn recent_menu(&mut self, ui: &mut egui::Ui, label: &str, kind: RecentKind) {
@@ -630,8 +649,21 @@ impl BeaverApp {
                     })
                     .response
                     .on_hover_text("View");
-                    if let Some(job) = &self.preview_job {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let fullscreen = self.viewport_fullscreen.is_some();
+                        let (icon, fullscreen_hint) = if fullscreen {
+                            (Icon::Minimize, "Exit fullscreen (F11)")
+                        } else {
+                            (Icon::Maximize, "Fullscreen viewport (F11)")
+                        };
+                        if ui
+                            .add(egui::Button::new(icon.symbol()).selected(fullscreen))
+                            .on_hover_text(fullscreen_hint)
+                            .clicked()
+                        {
+                            self.toggle_viewport_fullscreen(ctx);
+                        }
+                        if let Some(job) = &self.preview_job {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
@@ -645,8 +677,8 @@ impl BeaverApp {
                                 .truncate(),
                             )
                             .on_hover_text(job.backend());
-                        });
-                    }
+                        }
+                    });
                 });
             });
     }
@@ -945,6 +977,117 @@ mod tests {
             let view = draw(&mut app, vec![]);
             click(&mut app, text(&view, "Turntable…").center());
             assert!(app.timeline.turntable_open);
+            assert_eq!(json!(app.doc), before);
+            assert!(!app.unsaved);
+        }
+    }
+
+    #[test]
+    fn fullscreen_button_fills_the_screen_with_the_viewport_and_restores_the_workspace() {
+        use panel_icons::Icon;
+
+        for window_was_fullscreen in [false, true] {
+            let mut app = model_editor::tests::app();
+            let before = json!(app.doc);
+            let ctx = egui::Context::default();
+            BeaverApp::apply_style(&ctx);
+            panel_icons::install(&ctx);
+            let size = egui::vec2(1440., 900.);
+            let draw = |app: &mut BeaverApp, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                input.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        fullscreen: Some(window_was_fullscreen),
+                        ..Default::default()
+                    },
+                );
+                ctx.run(input, |ctx| {
+                    app.workspace_chrome(ctx);
+                    app.draw_workspace_viewport(ctx);
+                })
+            };
+            // Dock headers put their icon glyph before the title.
+            let find = |output: &egui::FullOutput, label: &str| {
+                output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+            };
+            // Click a toolbar icon; returns the window commands it sent.
+            let click = |app: &mut BeaverApp, icon: Icon| {
+                let at = find(&draw(app, vec![]), icon.symbol().text())
+                    .unwrap_or_else(|| panic!("Missing {}", icon.symbol().text()))
+                    .center();
+                let mut commands = Vec::new();
+                for pressed in [true, false] {
+                    let mut output = draw(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(at),
+                            egui::Event::PointerButton {
+                                pos: at,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                    );
+                    commands.append(
+                        &mut output
+                            .viewport_output
+                            .remove(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .commands,
+                    );
+                }
+                commands
+            };
+            for _ in 0..3 {
+                draw(&mut app, vec![]);
+            }
+            let workspace = draw(&mut app, vec![]);
+            for label in ["File", "Render", "Scene", "Material"] {
+                assert!(find(&workspace, label).is_some(), "Missing {label}");
+            }
+            let toolbar_top = find(&workspace, Icon::Maximize.symbol().text())
+                .unwrap()
+                .top();
+
+            let commands = click(&mut app, Icon::Maximize);
+            assert_eq!(app.viewport_fullscreen, Some(window_was_fullscreen));
+            assert_eq!(
+                commands.contains(&egui::ViewportCommand::Fullscreen(true)),
+                !window_was_fullscreen
+            );
+            let fullscreen = draw(&mut app, vec![]);
+            for label in ["File", "Render", "Scene", "Material"] {
+                assert!(find(&fullscreen, label).is_none(), "{label} still shown");
+            }
+            let exit = find(&fullscreen, Icon::Minimize.symbol().text()).unwrap();
+            assert!(
+                exit.top() < toolbar_top,
+                "The toolbar should move up into the project bar's place"
+            );
+            assert!(exit.right() < size.x);
+
+            let commands = click(&mut app, Icon::Minimize);
+            assert_eq!(app.viewport_fullscreen, None);
+            assert_eq!(
+                commands.contains(&egui::ViewportCommand::Fullscreen(false)),
+                !window_was_fullscreen
+            );
+            assert!(!commands.contains(&egui::ViewportCommand::Fullscreen(true)));
+            let restored = draw(&mut app, vec![]);
+            for label in ["File", "Render", "Scene", "Material"] {
+                assert!(find(&restored, label).is_some(), "{label} not restored");
+            }
             assert_eq!(json!(app.doc), before);
             assert!(!app.unsaved);
         }

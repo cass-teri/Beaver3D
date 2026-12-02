@@ -813,6 +813,7 @@ pub(crate) mod tests {
             grid: true,
             show_viewport: true,
             show_render: true,
+            viewport_fullscreen: None,
             panel_layout: Default::default(),
             plugins: plugins::Plugins::load(None),
             reveal_panel: None,

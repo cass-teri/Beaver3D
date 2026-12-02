@@ -111,6 +111,8 @@ struct BeaverApp {
     grid: bool,
     show_viewport: bool,
     show_render: bool,
+    /// While the viewport fills the screen: whether the window was already fullscreen.
+    viewport_fullscreen: Option<bool>,
     panel_layout: panel_layout::PanelLayout,
     plugins: plugins::Plugins,
     reveal_panel: Option<panel_layout::Panel>,
@@ -162,6 +164,7 @@ impl BeaverApp {
             grid: preferences.flag("compositionGuides", true),
             show_viewport: true,
             show_render: true,
+            viewport_fullscreen: None,
             raw_compare: preferences.flag("rawPreview", false),
             panel_layout,
             plugins,
@@ -930,6 +933,9 @@ impl eframe::App for BeaverApp {
             && !self.import_in_progress()
         {
             self.begin_render(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.toggle_viewport_fullscreen(ctx);
         }
         self.file_drop_position = texture_editor::file_drop_position(ctx, frame);
         self.workspace_chrome(ctx);

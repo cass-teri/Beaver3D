@@ -240,15 +240,18 @@ impl BeaverApp {
         };
         let rows: f32 = lanes.iter().map(Lane::height).sum();
         let mut actions = Vec::new();
-        egui::TopBottomPanel::bottom("animation-console")
-            .resizable(true)
-            .show_separator_line(false)
-            .min_height(TRANSPORT_H + RULER_H + TRACK_H)
-            .default_height((TRANSPORT_H + RULER_H + rows + 8.).clamp(190., 360.))
-            .frame(egui::Frame::NONE.fill(CONSOLE))
-            .show(ctx, |ui| {
-                console(ui, &mut self.timeline, &lanes, &status, &mut actions);
-            });
+        // A fullscreen viewport hides the console; its shortcuts keep working.
+        if self.viewport_fullscreen.is_none() {
+            egui::TopBottomPanel::bottom("animation-console")
+                .resizable(true)
+                .show_separator_line(false)
+                .min_height(TRANSPORT_H + RULER_H + TRACK_H)
+                .default_height((TRANSPORT_H + RULER_H + rows + 8.).clamp(190., 360.))
+                .frame(egui::Frame::NONE.fill(CONSOLE))
+                .show(ctx, |ui| {
+                    console(ui, &mut self.timeline, &lanes, &status, &mut actions);
+                });
+        }
         if status.enabled && !ctx.wants_keyboard_input() && ctx.memory(|m| m.focused().is_none()) {
             ctx.input_mut(|i| {
                 for (modifiers, key, action) in [

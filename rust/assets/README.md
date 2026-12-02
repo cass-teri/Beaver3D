@@ -24,6 +24,8 @@ codepoints from the package's `dist/tabler-icons.css`:
 | Presets | `adjustments` | U+EA03 |
 | Menu | `menu-2` | U+EC42 |
 | Frame | `focus-2` | U+EBD3 |
+| Maximize | `maximize` | U+EAEA |
+| Minimize | `minimize` | U+EAF1 |
 
 Pinned font SHA-256:
 `b169954f572d8acfb6c3bebbe6999462337708d3ccefa2b886cb6aee5d464ccd`.
